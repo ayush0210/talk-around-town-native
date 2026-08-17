@@ -282,13 +282,6 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation}) => {
       setSurveyData(completedSurveyData);
       setSurveyCompleted(true);
       setHasSurveyPersonalization(true);
-      setShowPersonalizationSurvey(false);
-
-      Alert.alert(
-        'Thank you!',
-        "Your preferences have been saved. You'll now receive more personalized parenting tips!",
-        [{text: 'Great!'}],
-      );
     } catch (error) {
       console.error('Survey completion error:', error);
       Alert.alert(

@@ -851,7 +851,6 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
     }
     await AsyncStorage.setItem(KEYS.completed, 'true');
     setSurveyCompleted(true);
-    setShowSurvey(false);
   };
 
   const handleSurveySkip = async () => {
