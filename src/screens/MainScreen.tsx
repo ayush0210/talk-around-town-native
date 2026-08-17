@@ -766,13 +766,9 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
 
     setSurveyCompleted(completed);
 
-    if (completed) {
-      setShowSurvey(false);
-      setBootChecked(true);
-      return;
-    }
-
-    // Show survey once
+    // Demo rollout: show the refreshed survey once per Home screen mount for
+    // every signed-in user, including people who completed the older version.
+    // Completion is still retained for the Settings badge and saved answers.
     setShowSurvey(true);
     setBootChecked(true);
   }, [userInfo?.access_token, KEYS.completed, HAS_SEEN_WALKTHROUGH_KEY]);
