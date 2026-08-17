@@ -22,6 +22,7 @@ import Spinner from 'react-native-loading-spinner-overlay';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
 import {BASE_URL} from '../config';
+import GeofenceService from '../services/GeofenceService';
 
 type RootStackParamList = {
   LocationList: {
@@ -83,6 +84,13 @@ const LocationListScreen: React.FC<LocationListScreenProps> = ({
 
         setLocationsList(data.locations);
         setLocationDetails(data.details);
+
+        // Re-register native geofences to match the current saved-location set.
+        // syncAndRegister fetches /endpoint/geofence-sync (which includes lat/lng/type)
+        // and writes the geofence list to both platforms' native storage.
+        if (userInfo.access_token) {
+          GeofenceService.syncAndRegister(userInfo.access_token).catch(() => {});
+        }
       } else {
         console.error('Error fetching locations:', response.status);
       }

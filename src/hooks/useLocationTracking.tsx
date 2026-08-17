@@ -1,7 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Platform, PermissionsAndroid, Alert, AppState, Linking } from 'react-native';
+import { Platform, PermissionsAndroid, Alert, AppState } from 'react-native';
 import Geolocation, { GeolocationResponse, GeolocationError } from '@react-native-community/geolocation';
 import { Location } from '../types';
+import {
+  requestSavedLocationPermissions,
+} from '../services/LocationPermissionService';
 
 interface LocationError {
   code: number;
@@ -77,82 +80,22 @@ export const useLocationTracking = () => {
     setIsLoading(false);
   }, [calculateDistance]);
 
-  const requestLocationPermissions = useCallback(async (): Promise<boolean> => {
+  const requestLocationPermissions = useCallback(async (prompt = false): Promise<boolean> => {
+    if (prompt) {
+      return requestSavedLocationPermissions({source: 'location_tracking_retry'});
+    }
+
     if (Platform.OS === 'ios') {
-      return new Promise((resolve) => {
-        Geolocation.requestAuthorization(
-          () => resolve(true),
-          () => resolve(false)
-        );
-      });
+      return true;
     }
 
     if (Platform.OS === 'android') {
       try {
-        const fineLocationGranted = await PermissionsAndroid.request(
+        const fineLocationGranted = await PermissionsAndroid.check(
           PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
-          {
-            title: 'Location Permission',
-            message: 'ENACT needs location access to provide contextual parenting tips',
-            buttonNeutral: 'Ask Me Later',
-            buttonNegative: 'Cancel',
-            buttonPositive: 'OK',
-          }
         );
 
-        if (fineLocationGranted === PermissionsAndroid.RESULTS.GRANTED) {
-          // Background location requires API 29+.
-          // On Android 12+ (API 31+) the system no longer allows the app to
-          // show a dialog for ACCESS_BACKGROUND_LOCATION — the request is
-          // silently denied. Users must grant "Allow all the time" manually
-          // in device Settings → Apps → ENACT → Permissions → Location.
-          if (Platform.Version >= 29) {
-            const alreadyGranted = await PermissionsAndroid.check(
-              PermissionsAndroid.PERMISSIONS.ACCESS_BACKGROUND_LOCATION,
-            );
-            console.log('[Location] Background location already granted:', alreadyGranted);
-
-            if (!alreadyGranted) {
-              if (Platform.Version >= 31) {
-                // Android 12+ — dialog approach is blocked by the OS.
-                // Direct the user to device Settings instead.
-                console.log('[Location] Android 12+: prompting user to grant background location in Settings');
-                Alert.alert(
-                  'Background Location Required',
-                  'To receive tips when you arrive at saved locations, please set location access to "Allow all the time" for ENACT.\n\nGo to: Settings → Apps → ENACT → Permissions → Location → Allow all the time.',
-                  [
-                    {text: 'Not Now', style: 'cancel'},
-                    {
-                      text: 'Open Settings',
-                      onPress: () => Linking.openSettings(),
-                    },
-                  ],
-                );
-              } else {
-                // Android 10–11 — dialog is still allowed.
-                const backgroundGranted = await PermissionsAndroid.request(
-                  PermissionsAndroid.PERMISSIONS.ACCESS_BACKGROUND_LOCATION,
-                  {
-                    title: 'Background Location',
-                    message:
-                      'Allow ENACT to access location in the background for location-based tips?',
-                    buttonNeutral: 'Ask Me Later',
-                    buttonNegative: 'Cancel',
-                    buttonPositive: 'OK',
-                  },
-                );
-                console.log(
-                  '[Location] Background location (Android 10-11):',
-                  backgroundGranted === PermissionsAndroid.RESULTS.GRANTED
-                    ? 'granted'
-                    : 'denied',
-                );
-              }
-            }
-          }
-          return true;
-        }
-        return false;
+        return fineLocationGranted;
       } catch (err) {
         console.warn('Permission error:', err);
         return false;
@@ -162,7 +105,7 @@ export const useLocationTracking = () => {
   }, []);
 
   const startLocationTracking = useCallback(async () => {
-    const hasPermission = await requestLocationPermissions();
+    const hasPermission = await requestLocationPermissions(false);
     if (!hasPermission) {
       setLocationError({ code: 1, message: 'Permission denied' });
       setIsLoading(false);
@@ -200,8 +143,14 @@ export const useLocationTracking = () => {
   const retryLocation = useCallback(() => {
     setLocationError(null);
     setIsLoading(true);
-    startLocationTracking();
-  }, [startLocationTracking]);
+    requestLocationPermissions(true).then(granted => {
+      if (granted) {
+        startLocationTracking();
+      } else {
+        setIsLoading(false);
+      }
+    });
+  }, [requestLocationPermissions, startLocationTracking]);
 
   useEffect(() => {
     startLocationTracking();

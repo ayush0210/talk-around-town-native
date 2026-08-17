@@ -1,5 +1,5 @@
 #import "AppDelegate.h"
-#import <AVFoundation/AVFoundation.h>
+#import "GeofenceLocationManager.h"
 #import <React/RCTBundleURLProvider.h>
 #import <GoogleMaps/GoogleMaps.h>
 #import <UserNotifications/UserNotifications.h>
@@ -22,18 +22,14 @@
   // Configure Google Maps with correct API key
   [GMSServices provideAPIKey:@"AIzaSyBczo2yBRbSwa4IVQagZKNfTje0JJ_HEps"];
 
-  // Audio Session setup
-  AVAudioSession *audioSession = [AVAudioSession sharedInstance];
-  NSError *error;
-  [audioSession setCategory:AVAudioSessionCategoryPlayAndRecord
-                withOptions:AVAudioSessionCategoryOptionDefaultToSpeaker | AVAudioSessionCategoryOptionMixWithOthers
-                      error:&error];
-  if (error) {
-    NSLog(@"Error setting audio session category: %@", error);
-  }
-
   self.moduleName = @"ENACT";
   self.initialProps = @{};
+
+  // Force the GeofenceLocationManager singleton to initialise on the main thread.
+  // CLLocationManager must be created on a thread with a run loop (main thread is safest).
+  // This also ensures the CLLocationManagerDelegate is live to receive didEnterRegion
+  // callbacks when the OS relaunches the app in background after a geofence event.
+  [GeofenceLocationManager shared];
 
   // Configure UNUserNotificationCenter
   UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
@@ -54,6 +50,11 @@
   }];
 
   return [super application:application didFinishLaunchingWithOptions:launchOptions];
+}
+
+- (void)applicationDidBecomeActive:(UIApplication *)application
+{
+  [[GeofenceLocationManager shared] applicationDidBecomeActive];
 }
 
 // Enhanced Firebase messaging delegate method

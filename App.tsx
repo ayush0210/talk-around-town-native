@@ -4,7 +4,6 @@ import {
   StatusBar,
   Platform,
   Alert,
-  PermissionsAndroid,
   View,
   Text,
   Button,
@@ -16,7 +15,9 @@ import {AudioRecordingProvider} from './src/context/AudioRecordingContext';
 import AppStateTracker from './src/components/AppStateTracker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {CopilotProvider, useCopilot} from 'react-native-copilot';
+import GeofenceService from './src/services/GeofenceService';
 import LinearGradient from 'react-native-linear-gradient';
+import {requestSavedLocationPermissions} from './src/services/LocationPermissionService';
 
 const WELCOME_SHOWN_KEY = 'welcome_message_shown';
 
@@ -62,18 +63,6 @@ const MyTooltip = () => {
 const App = () => {
   const [isLoading, setIsLoading] = useState(true);
 
-  const checkApplicationPermission = async () => {
-    if (Platform.OS === 'android') {
-      try {
-        await PermissionsAndroid.request(
-          PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
-        );
-      } catch (error) {
-        console.error(error);
-      }
-    }
-  };
-
   const showWelcomeMessage = async () => {
     try {
       // Check if welcome message has been shown before
@@ -99,21 +88,14 @@ const App = () => {
           {
             text: 'OK',
             onPress: async () => {
-              // Mark welcome message as shown
               await AsyncStorage.setItem(WELCOME_SHOWN_KEY, 'true');
-              checkApplicationPermission();
-              console.log('User clicked OK for the welcome message');
+              requestSavedLocationPermissions({source: 'welcome'});
             },
           },
         ]);
-      } else {
-        // If welcome was already shown, check permissions silently
-        checkApplicationPermission();
       }
     } catch (error) {
       console.error('Error checking welcome status:', error);
-      // In case of error, still check permissions
-      checkApplicationPermission();
     }
   };
 
@@ -142,12 +124,13 @@ const App = () => {
   };
 
   useEffect(() => {
+    // Initialise the native geofence module: writes BASE_URL to native storage
+    // so WorkManager / CLLocationManager can call the backend without JS running.
+    GeofenceService.initialize();
+
     const initializeApp = async () => {
       try {
-        // Show welcome message on first launch
         await showWelcomeMessage();
-
-        // Log startup information
         await logStartupInfo();
       } catch (error) {
         console.error('Error during app initialization:', error);
@@ -157,6 +140,7 @@ const App = () => {
     };
 
     initializeApp();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (

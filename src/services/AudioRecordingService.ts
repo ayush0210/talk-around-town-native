@@ -8,7 +8,7 @@ import {Platform, PermissionsAndroid} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import notifee from '@notifee/react-native';
 import {RecordingSession} from '../types';
-import {BANIUM_BASE_URL} from '../config';
+import {BASE_URL} from '../config';
 
 const RECORDING_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 const RECORDING_STATE_KEY = 'audio_recording_state';
@@ -27,8 +27,7 @@ interface PersistedRecordingState {
     longitude: number;
     locationName?: string;
   } | null;
-  parentEmail?: string | null;
-  uploadedBy?: string;
+  childId: number;
 }
 
 class AudioRecordingService {
@@ -106,13 +105,12 @@ class AudioRecordingService {
 
 
   async startRecording(
-    locationInfo?: {
+    locationInfo: {
       latitude: number;
       longitude: number;
       locationName?: string;
     } | null,
-    parentEmail?: string | null,
-    uploadedBy?: string,
+    childId: number,
   ): Promise<string | null> {
     try {
       const hasPermission = await this.requestPermissions();
@@ -221,8 +219,7 @@ class AudioRecordingService {
         filePath,
         startTime: Date.now(),
         location: locationInfo || null,
-        parentEmail: parentEmail || null,
-        uploadedBy: uploadedBy || 'Parent',
+        childId,
       };
       await this.persistState(state);
 
@@ -277,20 +274,23 @@ class AudioRecordingService {
           startTime: state.startTime,
           endTime,
           duration,
+          childId: state.childId,
+          uploadStatus: 'local',
           location: state.location,
         };
 
         await this.saveRecordingSession(session);
         await this.showCompletionNotification(duration);
 
-        // Upload to Banium research backend if parent email is available
-        if (state.parentEmail && !DEMO_MODE) {
-          this.uploadToBanium(
+        // Upload through the authenticated ENACT backend.
+        if (!DEMO_MODE) {
+          this.uploadToEnact(
             state.filePath,
-            state.parentEmail,
-            state.uploadedBy || 'Parent',
+            state.childId,
+            state.sessionId,
             state.startTime,
-          ).catch(e => console.error('Banium upload error:', e));
+            duration,
+          ).catch(e => console.error('ENACT upload error:', e));
         }
       }
 
@@ -317,37 +317,12 @@ class AudioRecordingService {
     }
   }
 
-  // Render free tier spins down after 15 min. Ping a lightweight endpoint first
-  // and wait up to 60s for it to wake before sending the heavy audio payload.
-  private async warmUpBanium(): Promise<void> {
-    const MAX_WAIT_MS = 90_000;
-    const POLL_INTERVAL_MS = 3_000;
-    const start = Date.now();
-    console.log('Banium: warming up server...');
-    while (Date.now() - start < MAX_WAIT_MS) {
-      try {
-        const res = await this.fetchWithTimeout(
-          `${BANIUM_BASE_URL}/health`,
-          {method: 'GET'},
-          5_000,
-        );
-        if (res.ok || res.status < 500) {
-          console.log(`Banium: server warm (${Date.now() - start}ms)`);
-          return;
-        }
-      } catch {
-        // still waking up
-      }
-      await new Promise(r => setTimeout(r, POLL_INTERVAL_MS));
-    }
-    console.warn('Banium: warm-up timed out, proceeding anyway');
-  }
-
-  private async uploadToBanium(
+  private async uploadToEnact(
     filePath: string,
-    parentEmail: string,
-    uploadedBy: string,
+    childId: number,
+    clientRecordingId: string,
     startTime: number,
+    durationSeconds: number,
   ): Promise<void> {
     const fileExists = await RNFS.exists(filePath);
     if (!fileExists) {
@@ -369,7 +344,15 @@ class AudioRecordingService {
     });
 
     try {
-      await this.warmUpBanium();
+      const storedUserInfo = await AsyncStorage.getItem('userInfo');
+      const accessToken = storedUserInfo
+        ? JSON.parse(storedUserInfo)?.access_token
+        : null;
+      if (!accessToken) {
+        throw new Error('Please sign in again before uploading this recording.');
+      }
+
+      await this.updateRecordingSession(clientRecordingId, {uploadStatus: 'uploading'});
 
       const buildFormData = () => {
         const formData = new FormData();
@@ -378,45 +361,58 @@ class AudioRecordingService {
           type: 'audio/m4a',
           name: `recording_${startTime}.m4a`,
         } as any);
-        formData.append('parentEmail', parentEmail);
-        formData.append('uploadedBy', uploadedBy);
+        formData.append('childId', String(childId));
+        formData.append('clientRecordingId', clientRecordingId);
         formData.append('recordingDate', new Date(startTime).toISOString());
+        formData.append('recordedAt', new Date(startTime).toISOString());
+        formData.append('durationSeconds', String(durationSeconds));
         return formData;
       };
 
-      const SUBMIT_TIMEOUT_MS = 300_000; // 5 min — covers cold start + RevAI transcription
+      const SUBMIT_TIMEOUT_MS = 120_000;
       let response: Response;
       try {
-        console.log('Banium: submitting ENACT recording (attempt 1)');
+        console.log('ENACT: submitting recording (attempt 1)');
         response = await this.fetchWithTimeout(
-          `${BANIUM_BASE_URL}/api/integrations/enact/submit`,
-          {method: 'POST', body: buildFormData()},
+          `${BASE_URL}/api/recordings`,
+          {method: 'POST', headers: {Authorization: `Bearer ${accessToken}`}, body: buildFormData()},
           SUBMIT_TIMEOUT_MS,
         );
       } catch (firstErr: any) {
-        console.warn('Banium submit attempt 1 failed, retrying:', firstErr?.message);
+        console.warn('ENACT submit attempt 1 failed, retrying:', firstErr?.message);
         await new Promise(r => setTimeout(r, 15000));
-        console.log('Banium: submitting ENACT recording (attempt 2)');
+        console.log('ENACT: submitting recording (attempt 2)');
         response = await this.fetchWithTimeout(
-          `${BANIUM_BASE_URL}/api/integrations/enact/submit`,
-          {method: 'POST', body: buildFormData()},
+          `${BASE_URL}/api/recordings`,
+          {method: 'POST', headers: {Authorization: `Bearer ${accessToken}`}, body: buildFormData()},
           SUBMIT_TIMEOUT_MS,
         );
       }
 
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.message || `Submit failed: ${response.status}`);
+        throw new Error(err.error || err.message || `Submit failed: ${response.status}`);
       }
+
+      const payload = await response.json();
+      await this.updateRecordingSession(clientRecordingId, {
+        serverRecordingId: payload.recording?.id,
+        uploadStatus: payload.recording?.status || 'queued',
+        uploadError: undefined,
+      });
 
       await notifee.cancelNotification('banium-upload');
       await notifee.displayNotification({
-        title: 'Analysis Complete',
-        body: 'Your session has been processed for research.',
+        title: 'Upload Complete',
+        body: 'Your recording was received and analysis has started.',
         data: {type: 'recording'},
         android: {channelId, smallIcon: 'ic_launcher'},
       });
     } catch (error: any) {
+      await this.updateRecordingSession(clientRecordingId, {
+        uploadStatus: 'failed',
+        uploadError: error?.message || 'Upload failed',
+      });
       await notifee.cancelNotification('banium-upload');
       await notifee.displayNotification({
         title: 'Upload Failed',
@@ -426,6 +422,17 @@ class AudioRecordingService {
       });
       throw error;
     }
+  }
+
+  private async updateRecordingSession(
+    id: string,
+    update: Partial<RecordingSession>,
+  ): Promise<void> {
+    const recordings = await this.getSavedRecordings();
+    const updated = recordings.map(recording =>
+      recording.id === id ? {...recording, ...update} : recording,
+    );
+    await AsyncStorage.setItem(SAVED_RECORDINGS_KEY, JSON.stringify(updated));
   }
 
   private async saveRecordingSession(session: RecordingSession): Promise<void> {
@@ -453,6 +460,48 @@ class AudioRecordingService {
     }
   }
 
+  async refreshProcessingStatuses(): Promise<void> {
+    const storedUserInfo = await AsyncStorage.getItem('userInfo');
+    const accessToken = storedUserInfo
+      ? JSON.parse(storedUserInfo)?.access_token
+      : null;
+    if (!accessToken) {return;}
+
+    const recordings = await this.getSavedRecordings();
+    const pending = recordings.filter(
+      recording =>
+        recording.serverRecordingId &&
+        !['completed', 'failed'].includes(recording.uploadStatus || ''),
+    );
+    for (const recording of pending) {
+        try {
+          const response = await this.fetchWithTimeout(
+            `${BASE_URL}/api/recordings/${recording.serverRecordingId}`,
+            {headers: {Authorization: `Bearer ${accessToken}`}},
+            15_000,
+          );
+          if (!response.ok) {return;}
+          const {recording: serverRecording} = await response.json();
+          await this.updateRecordingSession(recording.id, {
+            uploadStatus: serverRecording.status,
+            uploadError: serverRecording.error?.message,
+            analysis:
+              serverRecording.status === 'completed'
+                ? {
+                    transcript: serverRecording.transcript,
+                    classificationMethod: serverRecording.classificationMethod,
+                    metrics: serverRecording.metrics,
+                    categories: serverRecording.categories,
+                    segments: serverRecording.segments,
+                  }
+                : undefined,
+          });
+        } catch (error) {
+          console.warn('Unable to refresh recording status:', error);
+        }
+    }
+  }
+
   async deleteRecording(id: string): Promise<void> {
     try {
       const recordings = await this.getSavedRecordings();
@@ -474,6 +523,20 @@ class AudioRecordingService {
       console.error('Failed to delete recording:', error);
       throw error;
     }
+  }
+
+  async retryRecordingUpload(id: string): Promise<void> {
+    const recording = (await this.getSavedRecordings()).find(item => item.id === id);
+    if (!recording) {throw new Error('Recording not found');}
+    const exists = await RNFS.exists(recording.filePath);
+    if (!exists) {throw new Error('The local audio file is no longer available');}
+    await this.uploadToEnact(
+      recording.filePath,
+      recording.childId,
+      recording.id,
+      recording.startTime,
+      recording.duration,
+    );
   }
 
   private async showCompletionNotification(durationSeconds: number): Promise<void> {

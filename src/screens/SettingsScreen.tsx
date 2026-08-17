@@ -31,6 +31,8 @@ import {LayoutDashboard} from 'lucide-react-native';
 import LikedTipsModal from '../components/SettingsScreen/LikedTipsModal';
 import {BASE_URL} from '../config';
 import {useAudioRecording} from '../context/AudioRecordingContext';
+import {Picker} from '@react-native-picker/picker';
+import RecordingsListModal from '../components/SettingsScreen/RecordingsListModal';
 
 const API_ENDPOINTS = {
   BASE_URL: BASE_URL,
@@ -53,8 +55,10 @@ interface Tip {
 const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation}) => {
   const {userInfo, logout, deleteAccount, isAdmin} =
     useContext<any>(AuthContext);
-  const {isRecording, startRecording, stopRecording, recordingDuration, formatDuration} = useAudioRecording();
+  const {isRecording, startRecording, stopRecording, recordingDuration, formatDuration, savedRecordings, refreshRecordings} = useAudioRecording();
   const [isDeleting, setIsDeleting] = useState(false);
+  const [selectedRecordingChildId, setSelectedRecordingChildId] =
+    useState<number | null>(null);
   const [showChildInfo, setShowChildInfo] = useState(false);
   const [selectedContentAreas, setSelectedContentAreas] = useState<string[]>(
     [],
@@ -63,6 +67,7 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation}) => {
   const [likedTips, setLikedTips] = useState<Tip[]>([]);
   const [showSavedTipsModal, setShowSavedTipsModal] = useState(false);
   const [showLikedTipsModal, setShowLikedTipsModal] = useState(false);
+  const [showRecordingsModal, setShowRecordingsModal] = useState(false);
   const [showMostLikedModal, setShowMostLikedModal] = useState(false);
   const [mostLikedTips, setMostLikedTips] = useState<Tip[]>([]);
   const [mostLikedLoading, setMostLikedLoading] = useState(false);
@@ -104,6 +109,12 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation}) => {
     retryFetch,
     needsProfileCompletion,
   } = useChildrenInfo();
+
+  useEffect(() => {
+    if (!selectedRecordingChildId && childrenInfo.length > 0) {
+      setSelectedRecordingChildId(childrenInfo[0].id);
+    }
+  }, [childrenInfo, selectedRecordingChildId]);
 
   const closeReportIssueModal = () => {
     setShowReportIssueModal(false);
@@ -854,14 +865,39 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation}) => {
               </Pressable>
             </View>
 
-            {/* Session Recording - only visible if enabled on dashboard */}
+            {/* Session recording is enabled per account by an ENACT administrator. */}
             {Boolean(userInfo?.user?.recording) && (
               <View style={styles.section}>
                 <Text style={styles.sectionTitle}>Session Recording</Text>
 
+                {childrenInfo.length > 0 && !isRecording && (
+                  <View style={styles.menuItem}>
+                    <View style={{flex: 1}}>
+                      <Text style={styles.cacheSubtext}>Recording for</Text>
+                      <Picker
+                        selectedValue={selectedRecordingChildId}
+                        onValueChange={value =>
+                          setSelectedRecordingChildId(Number(value))
+                        }>
+                        {childrenInfo.map(child => (
+                          <Picker.Item
+                            key={child.id}
+                            label={child.nickname}
+                            value={child.id}
+                          />
+                        ))}
+                      </Picker>
+                    </View>
+                  </View>
+                )}
+
                 <TouchableOpacity
                   style={styles.menuItem}
-                  onPress={isRecording ? stopRecording : startRecording}>
+                  onPress={
+                    isRecording
+                      ? stopRecording
+                      : () => startRecording(selectedRecordingChildId || undefined)
+                  }>
                   <View style={styles.itemLeft}>
                     <Ionicons
                       name={isRecording ? 'mic' : 'mic-outline'}
@@ -885,6 +921,26 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation}) => {
                     size={22}
                     color={isRecording ? '#FF3B30' : '#1F2937'}
                   />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.menuItem}
+                  onPress={async () => {
+                    await refreshRecordings();
+                    setShowRecordingsModal(true);
+                  }}>
+                  <View style={styles.itemLeft}>
+                    <Icon
+                      name="library-music"
+                      size={22}
+                      color="#6366F1"
+                      style={styles.menuIcon}
+                    />
+                    <Text style={styles.menuText}>
+                      Recordings and analysis ({savedRecordings.length})
+                    </Text>
+                  </View>
+                  <Icon name="chevron-right" size={20} color="#1F2937" />
                 </TouchableOpacity>
               </View>
             )}
@@ -1064,8 +1120,8 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation}) => {
               </View>
             )}
 
-            {/* Developer diagnostics — only visible in debug builds */}
-            {__DEV__ && (
+            {/* Developer diagnostics */}
+            {(
               <View style={styles.section}>
                 <Text style={styles.sectionTitle}>Developer</Text>
                 <Pressable
@@ -1133,6 +1189,10 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation}) => {
           likedTips={likedTips}
           setShowLikedTipsModal={setShowLikedTipsModal}
           showLikedTipsModal={showLikedTipsModal}
+        />
+        <RecordingsListModal
+          visible={showRecordingsModal}
+          onClose={() => setShowRecordingsModal(false)}
         />
 
         {/* Most Liked Tips Modal */}

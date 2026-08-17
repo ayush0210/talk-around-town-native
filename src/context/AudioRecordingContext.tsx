@@ -15,9 +15,10 @@ import {AuthContext} from './AuthContext';
 interface AudioRecordingContextType {
   recordingState: RecordingState;
   savedRecordings: RecordingSession[];
-  startRecording: () => Promise<void>;
+  startRecording: (childId?: number) => Promise<void>;
   stopRecording: () => Promise<void>;
   deleteRecording: (id: string) => Promise<void>;
+  retryRecording: (id: string) => Promise<void>;
   refreshRecordings: () => Promise<void>;
   isRecording: boolean;
   recordingDuration: number;
@@ -49,6 +50,7 @@ export const AudioRecordingProvider: React.FC<{children: React.ReactNode}> = ({
   const {userInfo} = useContext(AuthContext) as any;
 
   const refreshRecordings = useCallback(async () => {
+    await audioRecordingService.refreshProcessingStatuses();
     const recordings = await audioRecordingService.getSavedRecordings();
     setSavedRecordings(recordings);
   }, []);
@@ -127,7 +129,14 @@ export const AudioRecordingProvider: React.FC<{children: React.ReactNode}> = ({
     };
   }, [recordingState.isRecording, recordingState.recordingStartTime]);
 
-  const startRecording = useCallback(async () => {
+  useEffect(() => {
+    const interval = setInterval(() => {
+      refreshRecordings().catch(() => {});
+    }, 15000);
+    return () => clearInterval(interval);
+  }, [refreshRecordings]);
+
+  const startRecording = useCallback(async (requestedChildId?: number) => {
     try {
       setRecordingState(prev => ({...prev, error: null}));
 
@@ -138,23 +147,19 @@ export const AudioRecordingProvider: React.FC<{children: React.ReactNode}> = ({
           }
         : null;
 
-      // Read directly from AsyncStorage — userInfo React state may not be populated yet
-      // if isLoggedIn() is still in progress or /verify failed on app open.
-      let parentEmail = userInfo?.user?.email || null;
-      let uploadedBy = userInfo?.user?.name || 'Parent';
-      if (!parentEmail) {
-        try {
-          const stored = await AsyncStorage.getItem('userInfo');
-          const parsed = stored ? JSON.parse(stored) : null;
-          parentEmail = parsed?.user?.email || null;
-          uploadedBy = parsed?.user?.name || 'Parent';
-        } catch {}
+      const stored = await AsyncStorage.getItem('userInfo');
+      const persistedUser = stored ? JSON.parse(stored) : null;
+      const availableChildren =
+        userInfo?.user?.children || persistedUser?.user?.children || [];
+      const childId = requestedChildId ||
+        (availableChildren.length === 1 ? availableChildren[0].id : null);
+      if (!childId) {
+        throw new Error('Select the child this recording belongs to.');
       }
 
       const filePath = await audioRecordingService.startRecording(
         locationInfo,
-        parentEmail,
-        uploadedBy,
+        Number(childId),
       );
 
       setRecordingState({
@@ -178,7 +183,7 @@ export const AudioRecordingProvider: React.FC<{children: React.ReactNode}> = ({
       }));
       Alert.alert('Error', error.message || 'Failed to start recording');
     }
-  }, [locationContext]);
+  }, [locationContext, userInfo]);
 
   const stopRecording = useCallback(async () => {
     try {
@@ -213,6 +218,14 @@ export const AudioRecordingProvider: React.FC<{children: React.ReactNode}> = ({
     [refreshRecordings],
   );
 
+  const retryRecording = useCallback(
+    async (id: string) => {
+      await audioRecordingService.retryRecordingUpload(id);
+      await refreshRecordings();
+    },
+    [refreshRecordings],
+  );
+
   const formatDuration = useCallback((seconds: number): string => {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
@@ -227,6 +240,7 @@ export const AudioRecordingProvider: React.FC<{children: React.ReactNode}> = ({
         startRecording,
         stopRecording,
         deleteRecording,
+        retryRecording,
         refreshRecordings,
         isRecording: recordingState.isRecording,
         recordingDuration: recordingState.recordingDuration,

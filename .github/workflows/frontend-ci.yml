@@ -1,0 +1,73 @@
+name: Frontend CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: frontend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ── Stage 1: Lint ────────────────────────────────────────────────────────
+  lint:
+    name: ESLint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Uses lint:ci which passes --max-warnings 0 so warnings become errors
+      # Your local `npm run lint` still allows warnings for developer ergonomics
+      - name: Run ESLint (strict, fail on warnings)
+        run: npm run lint:ci
+
+      - name: Check Prettier formatting
+        run: npx prettier --check "src/**/*.{ts,tsx}"
+
+  # ── Stage 2: TypeScript type check ───────────────────────────────────────
+  typecheck:
+    name: TypeScript
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # tsconfig.json already has noEmit: true — this catches type errors
+      # without needing a native build environment (no Xcode/Android SDK needed)
+      - name: TypeScript type check
+        run: npm run typecheck
+
+  # ── Stage 3: Jest unit tests ─────────────────────────────────────────────
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Jest
+        run: npm test -- --passWithNoTests --forceExit

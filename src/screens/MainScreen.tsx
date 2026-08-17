@@ -1239,21 +1239,6 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
   useEffect(() => {
     const initVoice = async () => {
       try {
-        if (Platform.OS === 'android') {
-          const granted = await PermissionsAndroid.request(
-            PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-            {
-              title: 'Microphone Permission',
-              message:
-                'This app needs access to your microphone for voice recognition.',
-              buttonNeutral: 'Ask Me Later',
-              buttonNegative: 'Cancel',
-              buttonPositive: 'OK',
-            },
-          );
-          if (granted !== PermissionsAndroid.RESULTS.GRANTED) {return;}
-        }
-
         Voice.onSpeechResults = (e: any) => {
           if (e.value?.[0]) {
             const res = e.value[0];
@@ -1292,6 +1277,24 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
     };
     initVoice();
   }, []);
+
+  const requestMicrophoneForVoiceInput = async () => {
+    if (Platform.OS !== 'android') {
+      return true;
+    }
+    const granted = await PermissionsAndroid.request(
+      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+      {
+        title: 'Microphone Permission',
+        message:
+          'ENACT needs microphone access only while you use voice input.',
+        buttonNeutral: 'Ask Me Later',
+        buttonNegative: 'Cancel',
+        buttonPositive: 'Continue',
+      },
+    );
+    return granted === PermissionsAndroid.RESULTS.GRANTED;
+  };
 
   // Queue & network sync for reactions
   const flushAIReactionsQueue = useCallback(async () => {
@@ -1425,6 +1428,10 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
             'Error',
             'Voice recognition is not available on this device.',
           );}
+        const hasMicrophonePermission = await requestMicrophoneForVoiceInput();
+        if (!hasMicrophonePermission) {
+          return;
+        }
         setSearchText('');
         lastResult.current = '';
         accumulatedText.current = '';

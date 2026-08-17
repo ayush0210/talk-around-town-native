@@ -3,6 +3,7 @@ import axios from 'axios';
 import React, {createContext, useEffect, useState} from 'react';
 import {BASE_URL} from '../config';
 import {Alert} from 'react-native';
+import GeofenceService from '../services/GeofenceService';
 
 export interface UserInfo {
   id?: number;
@@ -16,6 +17,7 @@ export interface UserInfo {
     name?: string;
     email?: string;
     recording?: boolean | number;
+    children?: Array<{id: number; nickname: string; age?: number}>;
     [key: string]: any;
   };
 }
@@ -123,6 +125,7 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({
             JSON.stringify(updatedUserInfo),
           );
           setUserInfo(updatedUserInfo);
+          GeofenceService.saveAuthToken(access_token);
 
           // Update the Authorization header
           originalRequest.headers.Authorization = `Bearer ${access_token}`;
@@ -189,6 +192,14 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({
       const userInfo = res.data;
       setUserInfo(userInfo);
       await AsyncStorage.setItem('userInfo', JSON.stringify(userInfo));
+
+      // Persist token to native layer so WorkManager / CLLocationManager can
+      // authenticate background API calls without the JS runtime.
+      if (userInfo.access_token) {
+        GeofenceService.saveAuthToken(userInfo.access_token);
+        // Sync saved locations and register native geofences
+        GeofenceService.syncAndRegister(userInfo.access_token).catch(() => {});
+      }
     } catch (e: any) {
       console.error('Login error:', e.response?.data || e);
       Alert.alert(
@@ -210,6 +221,8 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({
       }
       await AsyncStorage.removeItem('userInfo');
       setUserInfo({});
+      // Clear native token and unregister all geofences on logout
+      GeofenceService.clearAuthToken();
     } catch (e) {
       console.error('Logout error:', e);
     } finally {
@@ -230,6 +243,7 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({
       // Clear user data
       await AsyncStorage.removeItem('userInfo');
       setUserInfo({});
+      GeofenceService.clearAuthToken();
 
       return true;
     } catch (e: any) {
@@ -291,6 +305,7 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({
     const updated = {...info, access_token};
     await AsyncStorage.setItem('userInfo', JSON.stringify(updated));
     setUserInfo(updated);
+    GeofenceService.saveAuthToken(access_token);
     return access_token;
   };
 
@@ -313,6 +328,7 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({
       try {
         await axiosInstance.post('/verify');
         setUserInfo(storedUserInfo);
+        GeofenceService.saveAuthToken(storedUserInfo.access_token);
       } catch (error) {
         // Token verification failed, but we'll let the interceptor handle the refresh
         console.error('Session verification error:', error);

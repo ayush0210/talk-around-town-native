@@ -5,6 +5,7 @@ import Geolocation from '@react-native-community/geolocation';
 // import {AuthContext} from '../context/AuthContext';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { BASE_URL } from '../config';
+import DLogger from '../diagnostics/DiagnosticsLogger';
 
 const fetchLocationAndSendData = async () => {
   try {
@@ -15,34 +16,12 @@ const fetchLocationAndSendData = async () => {
     }
     const access_token = JSON.parse(userInfo || '{}').access_token;
     if (Platform.OS === 'android') {
-      const granted = await PermissionsAndroid.request(
+      const granted = await PermissionsAndroid.check(
         PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
-        {
-          title: 'Location Permission',
-          message: 'This app needs access to your location.',
-          buttonNeutral: 'Ask Me Later',
-          buttonNegative: 'Cancel',
-          buttonPositive: 'OK',
-        },
       );
-      if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
-        Alert.alert('Location permission denied');
+      if (!granted) {
+        DLogger.log('FETCH_LOCATION_SKIP_NO_FINE_PERMISSION');
         return;
-      }
-      const backgroundGranted = await PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.ACCESS_BACKGROUND_LOCATION,
-        {
-          title: 'Background Location Permission',
-          message: 'This app needs access to your location in the background',
-          buttonNeutral: 'Ask Me Later',
-          buttonNegative: 'Cancel',
-          buttonPositive: 'OK',
-        },
-      );
-      if (backgroundGranted === PermissionsAndroid.RESULTS.GRANTED) {
-        console.log('Background location permission granted');
-      } else {
-        console.log('Background location permission denied');
       }
     }
     Geolocation.getCurrentPosition(

@@ -24,6 +24,7 @@ import {AuthContext, AuthContextType} from '../context/AuthContext';
 import DLogger from '../diagnostics/DiagnosticsLogger';
 import type {DiagEvent, DiagState} from '../diagnostics/DiagnosticsLogger';
 import {BASE_URL} from '../config';
+import GeofenceService from '../services/GeofenceService';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -65,6 +66,20 @@ function fmt(iso: string | null | undefined): string {
   if (diff < 60)  {return `${diff}s ago  (${timeStr})`;}
   if (diff < 3600){return `${Math.floor(diff / 60)}m ago  (${timeStr})`;}
   return `${Math.floor(diff / 3600)}h ago  (${timeStr})`;
+}
+
+function distanceKm(aLat: number, aLng: number, bLat: number, bLng: number): number {
+  const toRad = (v: number) => (v * Math.PI) / 180;
+  const r = 6371;
+  const dLat = toRad(bLat - aLat);
+  const dLng = toRad(bLng - aLng);
+  const h =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(aLat)) *
+      Math.cos(toRad(bLat)) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  return 2 * r * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
 const BF_LABEL: Record<number, string> = {
@@ -133,6 +148,9 @@ const DiagnosticsScreen: React.FC = () => {
   const [diagState, setDiagState] = useState<DiagState | null>(null);
   const [events, setEvents] = useState<DiagEvent[]>([]);
   const [loading, setLoading] = useState(true);
+
+  const [nativeGeofenceEvents, setNativeGeofenceEvents] = useState<any[]>([]);
+  const [registeredGeofenceIds, setRegisteredGeofenceIds] = useState<string[]>([]);
 
   const [testNotifStatus, setTestNotifStatus] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle');
   const [testNotifResult, setTestNotifResult] = useState('');
@@ -294,14 +312,18 @@ const DiagnosticsScreen: React.FC = () => {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [rows, state, evts] = await Promise.all([
+      const [rows, state, evts, nativeEventsJson, geoIds] = await Promise.all([
         gatherStatuses(),
         DLogger.getState(),
         DLogger.getEvents(),
+        GeofenceService.getNativeDiagEvents(),
+        GeofenceService.getRegisteredGeofenceIds(),
       ]);
       setStatusRows(rows);
       setDiagState(state);
       setEvents([...evts].reverse()); // newest first
+      try { setNativeGeofenceEvents(JSON.parse(nativeEventsJson).reverse()); } catch (_) {}
+      setRegisteredGeofenceIds(geoIds);
     } finally {
       setLoading(false);
     }
@@ -364,6 +386,72 @@ const DiagnosticsScreen: React.FC = () => {
       const {latitude, longitude, accuracy} = position.coords;
       DLogger.log('DIAG_TEST_LOC_ACQUIRED', {latitude, longitude, accuracy}, true);
 
+      if (Platform.OS === 'android') {
+        const syncRes = await fetch(`${BASE_URL}/endpoint/geofence-sync`, {
+          method: 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${userInfo.access_token}`,
+          },
+        });
+        const syncBody = await syncRes.json();
+        const locations = Array.isArray(syncBody.locations) ? syncBody.locations : [];
+        const nearby = locations
+          .map((loc: any) => ({
+            ...loc,
+            distanceKm: distanceKm(
+              latitude,
+              longitude,
+              parseFloat(loc.lat),
+              parseFloat(loc.lng),
+            ),
+          }))
+          .filter((loc: any) => Number.isFinite(loc.distanceKm))
+          .sort((a: any, b: any) => a.distanceKm - b.distanceKm)[0];
+
+        if (!syncRes.ok) {
+          DLogger.log('DIAG_TEST_LOC_SYNC_ERROR', {httpStatus: syncRes.status}, true);
+          setTestLocStatus('error');
+          setTestLocResult(JSON.stringify({request: {latitude, longitude, accuracy}, response: syncBody}, null, 2));
+          return;
+        }
+
+        if (!nearby || nearby.distanceKm >= 0.1) {
+          const body = {
+            status: 'out_of_range',
+            message: 'Not in range of any saved geofence',
+            nearest: nearby
+              ? {id: nearby.id, name: nearby.name, distanceMeters: Math.round(nearby.distanceKm * 1000)}
+              : null,
+          };
+          DLogger.log('DIAG_TEST_LOC_RESPONSE', {
+            httpStatus: 200,
+            status: body.status,
+            location: nearby?.name,
+          }, true);
+          setTestLocStatus('ok');
+          setTestLocResult(JSON.stringify({request: {latitude, longitude, accuracy}, response: body}, null, 2));
+          return;
+        }
+
+        const idempotencyKey = await GeofenceService.triggerTestGeofence(nearby.id);
+        const body = {
+          status: 'queued_native_worker',
+          location: nearby.name,
+          locationId: nearby.id,
+          distanceMeters: Math.round(nearby.distanceKm * 1000),
+          idempotencyKey,
+        };
+        DLogger.log('DIAG_TEST_LOC_RESPONSE', {
+          httpStatus: 200,
+          status: body.status,
+          location: body.location,
+        }, true);
+        setTestLocStatus('ok');
+        setTestLocResult(JSON.stringify({request: {latitude, longitude, accuracy}, response: body}, null, 2));
+        return;
+      }
+
       let contentPreferences: string[] = [];
       try {
         const raw = await AsyncStorage.getItem('contentPreferences');
@@ -409,16 +497,33 @@ const DiagnosticsScreen: React.FC = () => {
   const shareAllLogs = async () => {
     const allEvents = await DLogger.getEvents();
     const state = await DLogger.getState();
+    let nativeEvtsRaw: any[] = [];
+    let geoIds: string[] = [];
+    try {
+      nativeEvtsRaw = JSON.parse(await GeofenceService.getNativeDiagEvents());
+    } catch (_) {}
+    try {
+      geoIds = await GeofenceService.getRegisteredGeofenceIds();
+    } catch (_) {}
+
     const content = [
       `=== ENACT Diagnostic Report ===`,
       `Generated: ${new Date().toISOString()}`,
       `Device: ${DLogger.deviceInfo}`,
       `Platform: ${Platform.OS}`,
       ``,
-      `=== State ===`,
+      `=== Registered Geofence IDs (${geoIds.length}) ===`,
+      geoIds.length ? geoIds.join(', ') : 'NONE',
+      ``,
+      `=== Native Geofence Events (${nativeEvtsRaw.length}) ===`,
+      ...nativeEvtsRaw.map(
+        e => `[${e.ts}] ${e.event}  ${JSON.stringify(e.meta ?? {})}`,
+      ),
+      ``,
+      `=== JS State ===`,
       JSON.stringify(state, null, 2),
       ``,
-      `=== Events (${allEvents.length}) ===`,
+      `=== JS Events (${allEvents.length}) ===`,
       ...allEvents.map(
         e =>
           `[${e.timestamp}] [${e.appState}] ${e.eventName}${e.critical ? ' [CRITICAL]' : ''}\n  ${JSON.stringify(e.metadata)}`,
@@ -559,7 +664,64 @@ const DiagnosticsScreen: React.FC = () => {
           </TouchableOpacity>
         </View>
 
-        {/* ── Event Timeline ─────────────────────────────────────────────── */}
+        {/* ── Native Geofence Section ────────────────────────────────────── */}
+        <Text style={styles.sectionTitle}>
+          Native Geofences ({registeredGeofenceIds.length} registered)
+        </Text>
+        <View style={styles.card}>
+          {registeredGeofenceIds.length === 0 ? (
+            <View style={{padding: 12}}>
+              <Text style={{color: '#9ca3af', fontSize: 12}}>
+                No geofences registered. Log in and add saved locations.
+              </Text>
+            </View>
+          ) : (
+            registeredGeofenceIds.map((id, i) => (
+              <React.Fragment key={id}>
+                {i > 0 && <View style={styles.divider} />}
+                <View style={{padding: 10}}>
+                  <Text style={{fontSize: 12, color: '#374151', fontWeight: '600'}}>
+                    Location ID: {id}
+                  </Text>
+                </View>
+              </React.Fragment>
+            ))
+          )}
+        </View>
+
+        <Text style={styles.sectionTitle}>
+          Native Layer Events ({nativeGeofenceEvents.length})
+        </Text>
+        {nativeGeofenceEvents.length === 0 ? (
+          <View style={[styles.card, {padding: 16}]}>
+            <Text style={{color: '#9ca3af', fontSize: 12, textAlign: 'center'}}>
+              No native geofence events yet.{'\n'}Events appear after a geofence entry trigger.
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.card}>
+            {nativeGeofenceEvents.map((evt: any, i: number) => (
+              <View
+                key={`native-${i}`}
+                style={[styles.eventRow, i % 2 === 0 ? styles.eventRowEven : styles.eventRowOdd]}>
+                <View style={styles.eventHeader}>
+                  <Text style={styles.eventTime}>{evt.ts}</Text>
+                  <Text style={styles.eventAppState}>[{evt.platform}]</Text>
+                </View>
+                <Text style={styles.eventName}>{evt.event}</Text>
+                {evt.meta && Object.keys(evt.meta).length > 0 && (
+                  <Text style={styles.eventMeta}>
+                    {Object.entries(evt.meta)
+                      .map(([k, v]) => `${k}: ${v}`)
+                      .join('  |  ')}
+                  </Text>
+                )}
+              </View>
+            ))}
+          </View>
+        )}
+
+        {/* ── JS Event Timeline ──────────────────────────────────────────── */}
         <Text style={styles.sectionTitle}>Event Timeline ({events.length})</Text>
         {events.length === 0 ? (
           <View style={styles.emptyEvents}>

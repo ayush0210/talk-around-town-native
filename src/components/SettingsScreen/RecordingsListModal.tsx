@@ -25,7 +25,7 @@ const RecordingsListModal: React.FC<RecordingsListModalProps> = ({
   visible,
   onClose,
 }) => {
-  const {savedRecordings, deleteRecording, formatDuration, refreshRecordings} =
+  const {savedRecordings, deleteRecording, retryRecording, formatDuration, refreshRecordings} =
     useAudioRecording();
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<string | null>(null);
@@ -159,6 +159,9 @@ const RecordingsListModal: React.FC<RecordingsListModalProps> = ({
                       <Text style={styles.recordingDuration}>
                         Duration: {formatDuration(recording.duration)}
                       </Text>
+                      <Text style={styles.recordingDuration}>
+                        Analysis: {recording.uploadStatus || 'local'}
+                      </Text>
                     </View>
                   </View>
 
@@ -175,6 +178,37 @@ const RecordingsListModal: React.FC<RecordingsListModalProps> = ({
                           `${recording.location.latitude.toFixed(4)}, ${recording.location.longitude.toFixed(4)}`}
                       </Text>
                     </View>
+                  )}
+
+                  {recording.analysis && (
+                    <View style={{marginTop: 10}}>
+                      <Text style={{fontWeight: '600', color: '#1F2937'}}>
+                        Transcript
+                      </Text>
+                      <Text style={{color: '#4B5563', marginTop: 4}}>
+                        {recording.analysis.transcript || 'No speech detected'}
+                      </Text>
+                      <Text style={{fontWeight: '600', color: '#1F2937', marginTop: 8}}>
+                        Science {recording.analysis.categories.percentages.science || 0}% · Social {recording.analysis.categories.percentages.social || 0}%
+                      </Text>
+                      <Text style={{fontWeight: '600', color: '#1F2937', marginTop: 2}}>
+                        Literature {recording.analysis.categories.percentages.literature || 0}% · Language {recording.analysis.categories.percentages.language || 0}%
+                      </Text>
+                    </View>
+                  )}
+
+                  {recording.uploadStatus === 'failed' && (
+                    <TouchableOpacity
+                      style={{marginTop: 10, padding: 10, borderRadius: 8, backgroundColor: '#EEF2FF'}}
+                      onPress={() =>
+                        retryRecording(recording.id).catch(error =>
+                          Alert.alert('Retry failed', error?.message || 'Could not retry upload'),
+                        )
+                      }>
+                      <Text style={{color: '#4F46E5', fontWeight: '600'}}>
+                        Retry analysis
+                      </Text>
+                    </TouchableOpacity>
                   )}
 
                   {playingId === recording.id && (

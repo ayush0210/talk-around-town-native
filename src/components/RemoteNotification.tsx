@@ -289,127 +289,94 @@ const RemoteNotification: React.FC = () => {
           }
         }
 
-        DLogger.log('LOCATION_INTERVAL_START', {intervalMs: isMoving ? 30000 : 60000});
-        console.log('[RemoteNotification] Starting location check interval...');
-        await locationCheck();
-        locationIntervalRef.current = setInterval(
-          locationCheck,
-          isMoving ? 30000 : 60000,
-        );
+        // Android: native GeofencingClient handles all location-based notifications.
+        // Skip JS polling and BackgroundFetch to prevent duplicate notifications.
+        if (Platform.OS !== 'android') {
+          DLogger.log('LOCATION_INTERVAL_START', {intervalMs: isMoving ? 30000 : 60000});
+          await locationCheck();
+          locationIntervalRef.current = setInterval(
+            locationCheck,
+            isMoving ? 30000 : 60000,
+          );
 
-        const appStateSubscription = AppState.addEventListener(
-          'change',
-          nextState => {
-            DLogger.log('APPSTATE_CHANGE', {nextState, prevState: AppState.currentState});
-            console.log('[RemoteNotification] App state changed to:', nextState);
-            if (nextState === 'active') {
-              DLogger.log('APPSTATE_ACTIVE_LOCATION_TRIGGER', {});
-              console.log('[RemoteNotification] App foregrounded – running location check');
-              locationCheck();
-            }
-          },
-        );
-        appStateSubRef.current = appStateSubscription;
-
-        DLogger.log('BG_FETCH_CONFIGURE_START', {
-          minimumFetchInterval: 15,
-          stopOnTerminate: false,
-          startOnBoot: true,
-          enableHeadless: true,
-        });
-        console.log('[RemoteNotification] Configuring BackgroundFetch...');
-        const bfStatus = await BackgroundFetch.configure(
-          {
-            minimumFetchInterval: 15,
-            stopOnTerminate: false,
-            startOnBoot: true,
-            enableHeadless: true,
-          },
-          async (taskId: string) => {
-            DLogger.log('BG_FETCH_TASK_FIRED', {taskId}, true);
-            await DLogger.updateState({
-              lastBgFetchExecution: {timestamp: new Date().toISOString(), taskId},
-            });
-            console.log('[BackgroundFetch] Fetch event:', taskId);
-
-            if (isCheckingRef.current) {
-              DLogger.log('BG_FETCH_SKIP_FOREGROUND_ACTIVE', {taskId});
-              console.log('[BackgroundFetch] Foreground check in progress, skipping');
-              BackgroundFetch.finish(taskId);
-              return;
-            }
-
-            try {
-              const position = await new Promise<any>((resolve, reject) => {
-                Geolocation.getCurrentPosition(resolve, reject, {
-                  enableHighAccuracy: false,
-                  timeout: 30000,
-                  maximumAge: 60000,
-                });
-              });
-
-              const {latitude, longitude} = position.coords;
-              DLogger.log('BG_FETCH_LOCATION_ACQUIRED', {latitude, longitude});
-              console.log('[BackgroundFetch] Got location:', {latitude, longitude});
-
-              let contentPreferences: string[] = [];
-              try {
-                const prefsStr = await AsyncStorage.getItem('contentPreferences');
-                if (prefsStr) {contentPreferences = JSON.parse(prefsStr);}
-              } catch (_) {}
-
-              DLogger.log('BG_FETCH_REQUEST_SENDING', {latitude, longitude, contentPreferences}, true);
-
-              const response = await fetch(`${BASE_URL}/endpoint`, {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer ${userInfo.access_token}`,
-                },
-                body: JSON.stringify({latitude, longitude, contentPreferences}),
-              });
-
-              if (response.ok) {
-                const result = await response.json();
-                DLogger.log('BG_FETCH_RESPONSE', {
-                  httpStatus: response.status,
-                  status: result?.status,
-                  location: result?.location,
-                }, true);
-                await DLogger.updateState({
-                  lastLocationPoll: {
-                    timestamp: new Date().toISOString(),
-                    result: result?.status ?? `HTTP ${response.status}`,
-                    coords: {latitude, longitude},
-                  },
-                });
-                console.log('[BackgroundFetch] Server response:', result);
-              } else {
-                DLogger.log('BG_FETCH_HTTP_ERROR', {httpStatus: response.status}, true);
+          const appStateSubscription = AppState.addEventListener(
+            'change',
+            nextState => {
+              DLogger.log('APPSTATE_CHANGE', {nextState, prevState: AppState.currentState});
+              if (nextState === 'active') {
+                DLogger.log('APPSTATE_ACTIVE_LOCATION_TRIGGER', {});
+                locationCheck();
               }
-            } catch (error: any) {
-              DLogger.log('BG_FETCH_ERROR', {error: String(error?.message)}, true);
-              console.error('[BackgroundFetch] Error:', error);
-            }
-            DLogger.log('BG_FETCH_TASK_FINISH', {taskId});
-            BackgroundFetch.finish(taskId);
-          },
-          async (taskId: string) => {
-            DLogger.log('BG_FETCH_TASK_TIMEOUT', {taskId}, true);
-            console.log('[BackgroundFetch] Timeout:', taskId);
-            BackgroundFetch.finish(taskId);
-          },
-        );
+            },
+          );
+          appStateSubRef.current = appStateSubscription;
 
-        DLogger.log('BG_FETCH_CONFIGURE_COMPLETE', {
-          status: bfStatus,
-          statusLabel: bfStatus === 2 ? 'AVAILABLE' : bfStatus === 1 ? 'RESTRICTED' : 'DENIED',
-        }, true);
-        await DLogger.updateState({bgFetchConfigureStatus: bfStatus});
-
-        await BackgroundFetch.start();
-        DLogger.log('BG_FETCH_STARTED', {status: bfStatus});
-        console.log('[RemoteNotification] BackgroundFetch started');
+          DLogger.log('BG_FETCH_CONFIGURE_START', {minimumFetchInterval: 15});
+          const bfStatus = await BackgroundFetch.configure(
+            {
+              minimumFetchInterval: 15,
+              stopOnTerminate: false,
+              startOnBoot: true,
+              enableHeadless: true,
+            },
+            async (taskId: string) => {
+              DLogger.log('BG_FETCH_TASK_FIRED', {taskId}, true);
+              await DLogger.updateState({
+                lastBgFetchExecution: {timestamp: new Date().toISOString(), taskId},
+              });
+              if (isCheckingRef.current) {
+                BackgroundFetch.finish(taskId);
+                return;
+              }
+              try {
+                const position = await new Promise<any>((resolve, reject) => {
+                  Geolocation.getCurrentPosition(resolve, reject, {
+                    enableHighAccuracy: false,
+                    timeout: 30000,
+                    maximumAge: 60000,
+                  });
+                });
+                const {latitude, longitude} = position.coords;
+                let contentPreferences: string[] = [];
+                try {
+                  const prefsStr = await AsyncStorage.getItem('contentPreferences');
+                  if (prefsStr) {contentPreferences = JSON.parse(prefsStr);}
+                } catch (_) {}
+                const response = await fetch(`${BASE_URL}/endpoint`, {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${userInfo.access_token}`,
+                  },
+                  body: JSON.stringify({latitude, longitude, contentPreferences}),
+                });
+                if (response.ok) {
+                  const result = await response.json();
+                  DLogger.log('BG_FETCH_RESPONSE', {status: result?.status, location: result?.location}, true);
+                  await DLogger.updateState({
+                    lastLocationPoll: {
+                      timestamp: new Date().toISOString(),
+                      result: result?.status ?? `HTTP ${response.status}`,
+                      coords: {latitude, longitude},
+                    },
+                  });
+                }
+              } catch (error: any) {
+                DLogger.log('BG_FETCH_ERROR', {error: String(error?.message)}, true);
+              }
+              BackgroundFetch.finish(taskId);
+            },
+            async (taskId: string) => {
+              DLogger.log('BG_FETCH_TASK_TIMEOUT', {taskId}, true);
+              BackgroundFetch.finish(taskId);
+            },
+          );
+          await DLogger.updateState({bgFetchConfigureStatus: bfStatus});
+          await BackgroundFetch.start();
+          DLogger.log('BG_FETCH_STARTED', {status: bfStatus});
+        } else {
+          DLogger.log('POLLING_SKIPPED_NATIVE_GEOFENCE', {platform: 'android'});
+        }
       } catch (error: any) {
         DLogger.log('SETUP_ERROR', {error: String(error?.message)}, true);
         console.error('[RemoteNotification] Setup error:', error);

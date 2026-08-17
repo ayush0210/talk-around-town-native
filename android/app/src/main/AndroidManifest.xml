@@ -17,6 +17,14 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     
     
+    <!--
+      ACCESS_BACKGROUND_LOCATION is declared above.
+      On Android 10-11 (API 29-30) the OS shows a permission dialog.
+      On Android 12+ (API 31+) the OS silently denies dialog requests; the user must
+      navigate to Settings → Apps → ENACT → Permissions → Location → Allow all the time.
+      GeofencingClient requires this permission to deliver events when the app is killed.
+    -->
+
     <application
       android:name=".MainApplication"
       android:label="@string/app_name"
@@ -60,6 +68,25 @@
         <action android:name="com.google.firebase.MESSAGING_EVENT" />
       </intent-filter>
     </service>
+      <!-- Geofence transition receiver. exported=true required for PendingIntent delivery
+           from GeofencingClient (system process). MUTABLE flag is set on the PendingIntent
+           in NativeGeofenceModule so the OS can fill in geofence data. -->
+      <receiver
+        android:name=".geofence.GeofenceBroadcastReceiver"
+        android:exported="true"
+        android:enabled="true" />
+
+      <!-- Restores geofences after device reboot. GeofencingClient clears them on boot. -->
+      <receiver
+        android:name=".geofence.GeofenceBootReceiver"
+        android:exported="true"
+        android:enabled="true">
+        <intent-filter>
+          <action android:name="android.intent.action.BOOT_COMPLETED" />
+          <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+        </intent-filter>
+      </receiver>
+
       <activity
         android:name=".MainActivity"
         android:label="@string/app_name"

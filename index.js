@@ -16,6 +16,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Geolocation from '@react-native-community/geolocation';
 import {BASE_URL} from './src/config';
 import DLogger from './src/diagnostics/DiagnosticsLogger';
+import GeofenceService from './src/services/GeofenceService';
+import {shouldShowNotificationEvent} from './src/services/NotificationDeduper';
 
 // ─── Diagnostic: app startup ────────────────────────────────────────────────
 DLogger.log('APP_STARTUP', {
@@ -103,6 +105,7 @@ const enableNotificationLogging = () => {
     DLogger.log('FCM_APP_OPENED_FROM_NOTIFICATION', {title, hasData: !!data, hasNotif: !!notification}, true);
     DLogger.updateState({lastNotificationTapped: {timestamp: new Date().toISOString(), title}});
     console.log('App opened via notification:', message);
+    GeofenceService.clearPendingNotification();
     navigateToNotification(title, body, {
       ...data,
       tipDetail: body,
@@ -121,6 +124,7 @@ const enableNotificationLogging = () => {
         DLogger.log('FCM_INITIAL_NOTIFICATION', {title, hasData: !!data, hasNotif: !!notification}, true);
         DLogger.updateState({lastNotificationTapped: {timestamp: new Date().toISOString(), title}});
         console.log('App launched via notification:', message);
+        GeofenceService.clearPendingNotification();
         setTimeout(() => {
           navigateToNotification(title, body, {
             ...data,
@@ -157,6 +161,7 @@ notifee.onBackgroundEvent(async ({type, detail}) => {
     DLogger.log('NOTIFEE_BG_TAP', {title, body: body.substring(0, 60)}, true);
     DLogger.updateState({lastNotificationTapped: {timestamp: new Date().toISOString(), title}});
     console.log('📲 Notifee background press:', {title, body});
+    GeofenceService.clearPendingNotification();
     navigateToNotification(title, body, {
       ...d,
       tipDetail: body,
@@ -182,6 +187,7 @@ notifee.onForegroundEvent(({type, detail}) => {
     DLogger.log('NOTIFEE_FG_TAP', {title, body: body.substring(0, 60)}, true);
     DLogger.updateState({lastNotificationTapped: {timestamp: new Date().toISOString(), title}});
     console.log('📲 Notifee foreground press:', {title, body});
+    GeofenceService.clearPendingNotification();
     navigateToNotification(title, body, {
       ...d,
       tipDetail: body,
@@ -227,6 +233,16 @@ messaging().setBackgroundMessageHandler(async remoteMessage => {
 
   console.log('📩 Background message received:', remoteMessage);
 
+  if (remoteMessage.notification) {
+    DLogger.log('FCM_BG_ANDROID_SKIP_OS_NOTIFICATION', {
+      title,
+      messageId: remoteMessage.messageId,
+      source: 'fcm_background',
+      reason: 'Android system displays notification payloads while app is backgrounded',
+    }, true);
+    return;
+  }
+
   const enhancedData = {
     ...remoteMessage.data,
     title,
@@ -250,6 +266,27 @@ messaging().setBackgroundMessageHandler(async remoteMessage => {
 
   DLogger.log('NOTIFEE_DISPLAY_ATTEMPT', {title, channelId, appState: 'background'}, true);
   try {
+    const shouldDisplay = await shouldShowNotificationEvent({
+      source: 'fcm_background',
+      title,
+      body: message,
+      messageId: remoteMessage.messageId,
+      eventId: remoteMessage.data?.eventId,
+      idempotencyKey: remoteMessage.data?.idempotencyKey,
+      locationId: remoteMessage.data?.locationId,
+      locationType: remoteMessage.data?.locationType,
+      locationName: remoteMessage.data?.locationName,
+    });
+    if (!shouldDisplay) {
+      DLogger.log('NOTIFEE_DISPLAY_SUPPRESSED_DUPLICATE', {
+        title,
+        source: 'fcm_background',
+        locationId: remoteMessage.data?.locationId,
+        eventId: remoteMessage.data?.eventId,
+        idempotencyKey: remoteMessage.data?.idempotencyKey,
+      }, true);
+      return;
+    }
     await notifee.displayNotification({
       title,
       body: message,
@@ -316,6 +353,27 @@ messaging().onMessage(async remoteMessage => {
 
   DLogger.log('NOTIFEE_FG_DISPLAY_ATTEMPT', {title, channelId}, true);
   try {
+    const shouldDisplay = await shouldShowNotificationEvent({
+      source: 'fcm_foreground',
+      title,
+      body: message,
+      messageId: remoteMessage.messageId,
+      eventId: remoteMessage.data?.eventId,
+      idempotencyKey: remoteMessage.data?.idempotencyKey,
+      locationId: remoteMessage.data?.locationId,
+      locationType: remoteMessage.data?.locationType,
+      locationName: remoteMessage.data?.locationName,
+    });
+    if (!shouldDisplay) {
+      DLogger.log('NOTIFEE_FG_DISPLAY_SUPPRESSED_DUPLICATE', {
+        title,
+        source: 'fcm_foreground',
+        locationId: remoteMessage.data?.locationId,
+        eventId: remoteMessage.data?.eventId,
+        idempotencyKey: remoteMessage.data?.idempotencyKey,
+      }, true);
+      return;
+    }
     await notifee.displayNotification({
       title,
       body: message,
@@ -447,6 +505,14 @@ const headlessTask = async (event) => {
 
     DLogger.log('HEADLESS_TASK_START', {taskId, platform: Platform.OS}, true);
     console.log('[BackgroundFetch Headless] Starting task:', taskId);
+
+    if (Platform.OS === 'android') {
+      DLogger.log('HEADLESS_TASK_SKIP_NATIVE_GEOFENCE_ANDROID', {
+        taskId,
+        reason: 'Android location arrivals are handled by native GeofencingClient',
+      }, true);
+      return;
+    }
 
     const userInfoStr = await AsyncStorage.getItem('userInfo');
     if (!userInfoStr) {

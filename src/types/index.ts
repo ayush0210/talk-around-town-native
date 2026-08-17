@@ -55,9 +55,35 @@ export interface Location {
     startTime: number;
     endTime: number | null;
     duration: number;
+    childId: number;
+    serverRecordingId?: number;
+    uploadStatus?: 'local' | 'uploading' | 'queued' | 'processing' | 'completed' | 'failed';
+    uploadError?: string;
+    analysis?: RecordingAnalysis;
     location: {
       latitude: number;
       longitude: number;
       locationName?: string;
     } | null;
+  }
+
+  export interface RecordingAnalysis {
+    transcript: string | null;
+    classificationMethod: string | null;
+    metrics: {
+      durationSeconds: number | null;
+      wordCount: number | null;
+      wordsPerMinute: number | null;
+    };
+    categories: {
+      wordCounts: Record<string, number>;
+      percentages: Record<string, number>;
+      wordsPerMinute: Record<string, number | null>;
+    };
+    segments: Array<{
+      text: string;
+      category: 'science' | 'social' | 'literature' | 'language';
+      startIndex: number;
+      endIndex: number;
+    }>;
   }

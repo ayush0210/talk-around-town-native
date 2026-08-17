@@ -1,5 +1,5 @@
-import React, {useContext} from 'react';
-import {Platform, StatusBar, View} from 'react-native';
+import React, {useCallback, useContext, useEffect} from 'react';
+import {AppState, Platform, StatusBar, View} from 'react-native';
 import {
   NavigationContainer,
   NavigationContainerRef,
@@ -32,6 +32,7 @@ import ContentSelectionScreen from '../ContentSelectionScreen';
 import CustomTabBar from './CustomTabBar';
 import {CopilotProvider, useCopilot} from 'react-native-copilot';
 import DiagnosticsScreen from '../screens/DiagnosticsScreen';
+import GeofenceService from '../services/GeofenceService';
 
 // Types
 export type RootStackParamList = {
@@ -176,6 +177,49 @@ const AuthNavigator = () => (
 const RootNavigator = () => {
   const {userInfo, splashLoading, isAdmin} =
     useContext<AuthContextType>(AuthContext);
+
+  // Consume a tip notification stored by native code while JS was not running.
+  // Runs after auth is confirmed so the authenticated stack (with Tips) is mounted.
+  const consumePendingNotification = useCallback(async () => {
+    if (splashLoading || !userInfo.access_token) return;
+    try {
+      const pending = await GeofenceService.getPendingNotification();
+      if (!pending) return;
+      GeofenceService.clearPendingNotification();
+      let tips: any[] = [];
+      try { tips = JSON.parse(pending.tips); } catch (_) {}
+      (navigationRef.current as any)?.navigate('Tips', {
+        notificationData: {
+          title: pending.title,
+          message: pending.body,
+          notificationType: pending.notificationType,
+          locationId: pending.locationId,
+          tipDetail: pending.body,
+          tipCategory: pending.locationType || 'Tip',
+          locationName: pending.locationName,
+          tips,
+          generatedTipMetadata: pending.generatedTipMetadata,
+        },
+      });
+    } catch (_) {}
+  }, [splashLoading, userInfo.access_token]);
+
+  // Fires once auth loading completes (handles killed → foreground via notification tap)
+  useEffect(() => {
+    consumePendingNotification();
+    GeofenceService.reconcilePermissions(userInfo.access_token).catch(() => {});
+  }, [consumePendingNotification]);
+
+  // Fires on every foreground transition (handles background → foreground)
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        consumePendingNotification();
+        GeofenceService.reconcilePermissions(userInfo.access_token).catch(() => {});
+      }
+    });
+    return () => sub.remove();
+  }, [consumePendingNotification]);
 
   // Render different navigator configurations based on app state
   if (splashLoading) {
