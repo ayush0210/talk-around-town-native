@@ -1,4 +1,4 @@
-import React, {useState, useEffect} from 'react';
+import React, {useState, useEffect, useContext} from 'react';
 import {
   View,
   Text,
@@ -19,6 +19,9 @@ import PushNotification from 'react-native-push-notification';
 import {PermissionsAndroid, Platform} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import Ionicons from 'react-native-vector-icons/Ionicons';
+import {AuthContext} from '../context/AuthContext';
+import {BASE_URL} from '../config';
+import ActivitiesPickerModal from '../components/ActivitiesPickerModal';
 
 interface ReminderSettingsScreenProps {
   navigation: NavigationProp<any>;
@@ -30,6 +33,14 @@ interface ReminderTime {
   hour: number;
   minute: number;
   enabled: boolean;
+  activities: string[];
+  // Cached tip content, fetched once when activities are picked (see
+  // handleActivitiesSaved) and baked into the locally-scheduled notification
+  // in scheduleNotifications(). Regenerated only when activities change —
+  // not on every schedule run — so this stays a single, cheap backend call
+  // per edit instead of a fresh call every time any reminder is toggled.
+  tipTitle?: string;
+  tipBody?: string;
 }
 
 const DAYS_OF_WEEK = [
@@ -54,7 +65,10 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
     useState<ReminderTime | null>(null);
   const [showDayPicker, setShowDayPicker] = useState(false);
   const [tempSelectedDate, setTempSelectedDate] = useState<Date | null>(null);
+  const [activitiesModalReminderId, setActivitiesModalReminderId] =
+    useState<string | null>(null);
   const isInitializedRef = React.useRef(false);
+  const {userInfo} = useContext(AuthContext);
 
   useEffect(() => {
     // This runs only once when the component mounts
@@ -319,11 +333,17 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
         // Create unique ID for this reminder (2000 + index)
         const notificationId = (2000 + index).toString();
 
+        // When activities are selected, tipTitle/tipBody were fetched once
+        // (see handleActivitiesSaved) and cached on the reminder — use that
+        // real, activity-grounded content. Otherwise fall back to the
+        // original generic reminder text unchanged.
         PushNotification.localNotificationSchedule({
           id: notificationId,
           channelId: 'app-reminders',
-          title: 'Scheduled ENACT Reminder',
-          message: `It's time to open ENACT as scheduled for ${reminder.day}!`,
+          title: reminder.tipTitle || 'Scheduled ENACT Reminder',
+          message:
+            reminder.tipBody ||
+            `It's time to open ENACT as scheduled for ${reminder.day}!`,
           date: nextDate,
           allowWhileIdle: true, // Important for delivery when device is idle
           repeatType: 'week',
@@ -347,6 +367,7 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
       hour: 9,
       minute: 0,
       enabled: true,
+      activities: [],
     };
 
     setSpecificReminders([...specificReminders, newReminder]);
@@ -453,6 +474,61 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
     }
   };
 
+  // Called when the user taps "Done" in the activities picker for a reminder.
+  // Fetches a tip grounded in the newly-selected activities once, right now,
+  // and caches it on the reminder — scheduleNotifications() reads the cached
+  // tip instead of calling the backend every time it runs. Clearing all
+  // activities also clears the cached tip, so the notification falls back to
+  // the generic text.
+  const handleActivitiesSaved = async (
+    reminderId: string,
+    activities: string[],
+  ) => {
+    setActivitiesModalReminderId(null);
+
+    if (activities.length === 0) {
+      setSpecificReminders(prev =>
+        prev.map(r =>
+          r.id === reminderId
+            ? {...r, activities, tipTitle: undefined, tipBody: undefined}
+            : r,
+        ),
+      );
+      return;
+    }
+
+    setSpecificReminders(prev =>
+      prev.map(r => (r.id === reminderId ? {...r, activities} : r)),
+    );
+
+    try {
+      const res = await fetch(`${BASE_URL}/api/activities/tips`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${userInfo?.access_token}`,
+        },
+        body: JSON.stringify({activities}),
+      });
+      if (!res.ok) {
+        throw new Error(`Unexpected status ${res.status}`);
+      }
+      const data = await res.json();
+      setSpecificReminders(prev =>
+        prev.map(r =>
+          r.id === reminderId
+            ? {...r, tipTitle: data.title, tipBody: data.body}
+            : r,
+        ),
+      );
+    } catch (e) {
+      // A failed fetch must never block saving the reminder — it just means
+      // this reminder's notification falls back to the generic text until
+      // the activities are edited again (which retries this call).
+      console.error('Failed to fetch reminder tip content:', e);
+    }
+  };
+
   const formatTime = (hour: number, minute: number) => {
     const period = hour >= 12 ? 'PM' : 'AM';
     const displayHour = hour % 12 === 0 ? 12 : hour % 12;
@@ -535,35 +611,51 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
             ) : (
               specificReminders.map(reminder => (
                 <View key={reminder.id} style={styles.reminderItem}>
-                  <Switch
-                    trackColor={{false: '#767577', true: '#6366F1'}}
-                    thumbColor={reminder.enabled ? '#fff' : '#f4f3f4'}
-                    ios_backgroundColor="#3e3e3e"
-                    onValueChange={() => toggleReminderEnabled(reminder.id)}
-                    value={reminder.enabled}
-                    style={styles.reminderSwitch}
-                  />
+                  <View style={styles.reminderRow}>
+                    <Switch
+                      trackColor={{false: '#767577', true: '#6366F1'}}
+                      thumbColor={reminder.enabled ? '#fff' : '#f4f3f4'}
+                      ios_backgroundColor="#3e3e3e"
+                      onValueChange={() => toggleReminderEnabled(reminder.id)}
+                      value={reminder.enabled}
+                      style={styles.reminderSwitch}
+                    />
+
+                    <TouchableOpacity
+                      style={styles.dayButton}
+                      onPress={() => editReminderDay(reminder)}>
+                      <Text style={styles.dayButtonText}>{reminder.day}</Text>
+                      <Icon name="arrow-drop-down" size={20} color="#4A90E2" />
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.timeButton}
+                      onPress={() => editReminderTime(reminder)}>
+                      <Text style={styles.timeButtonText}>
+                        {formatTime(reminder.hour, reminder.minute)}
+                      </Text>
+                      <Icon name="access-time" size={20} color="#4A90E2" />
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.deleteButton}
+                      onPress={() => deleteReminder(reminder.id)}>
+                      <Icon name="delete" size={20} color="#FF3B30" />
+                    </TouchableOpacity>
+                  </View>
 
                   <TouchableOpacity
-                    style={styles.dayButton}
-                    onPress={() => editReminderDay(reminder)}>
-                    <Text style={styles.dayButtonText}>{reminder.day}</Text>
-                    <Icon name="arrow-drop-down" size={20} color="#4A90E2" />
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={styles.timeButton}
-                    onPress={() => editReminderTime(reminder)}>
-                    <Text style={styles.timeButtonText}>
-                      {formatTime(reminder.hour, reminder.minute)}
+                    style={styles.activitiesButton}
+                    onPress={() => setActivitiesModalReminderId(reminder.id)}>
+                    <Icon name="local-activity" size={16} color="#6366F1" />
+                    <Text style={styles.activitiesButtonText}>
+                      {reminder.activities.length > 0
+                        ? `${reminder.activities.length} ${
+                            reminder.activities.length === 1 ? 'activity' : 'activities'
+                          } selected`
+                        : 'Add activities for a relevant tip'}
                     </Text>
-                    <Icon name="access-time" size={20} color="#4A90E2" />
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={styles.deleteButton}
-                    onPress={() => deleteReminder(reminder.id)}>
-                    <Icon name="delete" size={20} color="#FF3B30" />
+                    <Icon name="chevron-right" size={16} color="#6366F1" />
                   </TouchableOpacity>
                 </View>
               ))
@@ -652,6 +744,21 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
             ))}
           </View>
         )}
+
+        <ActivitiesPickerModal
+          visible={activitiesModalReminderId !== null}
+          initialSelected={
+            specificReminders.find(r => r.id === activitiesModalReminderId)
+              ?.activities ?? []
+          }
+          token={userInfo?.access_token ?? null}
+          onClose={() => setActivitiesModalReminderId(null)}
+          onSave={activities => {
+            if (activitiesModalReminderId) {
+              handleActivitiesSaved(activitiesModalReminderId, activities);
+            }
+          }}
+        />
       </View>
     </LinearGradient>
   );
@@ -751,14 +858,32 @@ const styles = StyleSheet.create({
     marginVertical: 20,
   },
   reminderItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
     paddingVertical: Platform.select({ios: 12, android: 10, default: 10}),
     borderBottomWidth: 1,
     borderBottomColor: '#f0f0f0',
   },
+  reminderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
   reminderSwitch: {
     marginRight: 10,
+  },
+  activitiesButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#EEF2FF',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginTop: 8,
+    marginLeft: Platform.select({ios: 46, android: 44, default: 44}),
+  },
+  activitiesButtonText: {
+    flex: 1,
+    fontSize: Platform.select({ios: 13, android: 12, default: 12}),
+    color: '#4338CA',
+    marginHorizontal: 6,
   },
   dayButton: {
     flexDirection: 'row',

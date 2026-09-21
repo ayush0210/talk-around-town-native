@@ -6,24 +6,28 @@ export interface Location {
   }
 
   export interface SavedLocation extends Location {
-    id: string;
+    id: number;
     name: string;
-    description: string;
     type: string;
+    description: string | null;
   }
 
   export interface LocationDetail {
+    id: number;
     title: string;
-    desription: string; // Note: keeping original typo for API compatibility
+    type: string;
+    description: string | null;
     pinColor: string;
   }
 
   export interface LocationFormData {
     name: string;
-    description: string;
     type: string;
     latitude: number;
     longitude: number;
+    // API/domain shape: optional description is `null` when absent (never `undefined`).
+    // UI inputs may collect an empty string; convert to `null` before sending.
+    description: string | null;
   }
   export interface ExtendedUserInfo {
     access_token?: string;

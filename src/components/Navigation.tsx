@@ -23,7 +23,7 @@ import MainScreen from '../screens/MainScreen';
 import ForgotPasswordScreen from '../screens/ForgotPasswordScreen';
 import LocationListScreen from '../screens/LocationList';
 import SettingsScreen from '../screens/SettingsScreen'; // Import SettingsScreen
-import {Location} from '../types';
+import {Location, LocationDetail} from '../types';
 import AboutScreen from '../screens/AboutScreen';
 import ChangePasswordScreen from '../screens/ChangePasswordScreen';
 import ReminderSettingsScreen from '../screens/ReminderSettingsScreen';
@@ -32,6 +32,7 @@ import ContentSelectionScreen from '../ContentSelectionScreen';
 import CustomTabBar from './CustomTabBar';
 import {CopilotProvider, useCopilot} from 'react-native-copilot';
 import DiagnosticsScreen from '../screens/DiagnosticsScreen';
+import PersonalizationMockupScreen from '../screens/PersonalizationMockupScreen';
 import GeofenceService from '../services/GeofenceService';
 
 // Types
@@ -42,12 +43,7 @@ export type RootStackParamList = {
   Main: undefined;
   LocationList: {
     locations: Location[];
-    details: Array<{
-      id: number; // Added the id field to match LocationListScreen component
-      title: string;
-      description: string;
-      pinColor: string;
-    }>;
+    details: LocationDetail[];
   };
   Settings: undefined;
   ChangePassword: undefined;
@@ -64,6 +60,7 @@ export type RootStackParamList = {
     };
   };
   Diagnostics: undefined;
+  PersonalizationMockup: undefined;
 };
 
 type AuthStackParamList = {
@@ -263,6 +260,11 @@ const RootNavigator = () => {
         <RootStack.Screen
           name="Diagnostics"
           component={DiagnosticsScreen}
+          options={{headerShown: false}}
+        />
+        <RootStack.Screen
+          name="PersonalizationMockup"
+          component={PersonalizationMockupScreen}
           options={{headerShown: false}}
         />
       </RootStack.Navigator>

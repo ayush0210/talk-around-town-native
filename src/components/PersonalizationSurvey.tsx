@@ -68,12 +68,9 @@ const QUESTIONS: Array<{
     helper: 'Select all that apply—we’ll keep suggestions practical.',
     field: 'activityPreferences',
     options: [
-      {label: 'Under five minutes', icon: 'timer'},
-      {label: 'No materials needed', icon: 'backpack'},
       {label: 'Common household items', icon: 'home'},
       {label: 'Active and playful', icon: 'directions-run'},
       {label: 'Calm and quiet', icon: 'self-improvement'},
-      {label: 'Examples of words to say', icon: 'format-quote'},
       {label: 'Step-by-step guidance', icon: 'format-list-numbered'},
     ],
   },

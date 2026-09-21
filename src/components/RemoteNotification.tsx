@@ -1,27 +1,16 @@
-import React, {useEffect, useContext, useRef, useCallback, useState} from 'react';
-import Geolocation from '@react-native-community/geolocation';
+import React, {useEffect, useContext, useRef} from 'react';
 import messaging from '@react-native-firebase/messaging';
 import notifee from '@notifee/react-native';
 import {AuthContext, AuthContextType} from '../context/AuthContext';
-import {Alert, AppState, Linking, Platform} from 'react-native';
+import {Alert, Linking, Platform} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {BASE_URL} from '../config';
-import BackgroundFetch from 'react-native-background-fetch';
 import DLogger from '../diagnostics/DiagnosticsLogger';
 
 const RemoteNotification: React.FC = () => {
   const {userInfo} = useContext<AuthContextType>(AuthContext);
-  const locationIntervalRef = useRef<ReturnType<typeof setInterval> | null>(
-    null,
-  );
-  const lastLocationRef = useRef<{latitude: number; longitude: number} | null>(
-    null,
-  );
-  const [isMoving, setIsMoving] = useState(false);
   const isAuthenticatedRef = useRef(false);
   const setupCompleted = useRef(false);
-  const appStateSubRef = useRef<ReturnType<typeof AppState.addEventListener> | null>(null);
-  const isCheckingRef = useRef(false);
 
   // Keep DLogger's user context in sync with auth state
   useEffect(() => {
@@ -102,129 +91,6 @@ const RemoteNotification: React.FC = () => {
     }
   };
 
-  const calculateDistance = (
-    lat1: number,
-    lon1: number,
-    lat2: number,
-    lon2: number,
-  ) => {
-    const R = 6371;
-    const dLat = ((lat2 - lat1) * Math.PI) / 180;
-    const dLon = ((lon2 - lon1) * Math.PI) / 180;
-    const a =
-      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-      Math.cos((lat1 * Math.PI) / 180) *
-        Math.cos((lat2 * Math.PI) / 180) *
-        Math.sin(dLon / 2) *
-        Math.sin(dLon / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return R * c * 1000;
-  };
-
-  const locationCheck = useCallback(async () => {
-    if (isCheckingRef.current) {
-      DLogger.log('LOCATION_CHECK_SKIP_IN_PROGRESS', {appState: AppState.currentState});
-      console.log('[RemoteNotification] Location check already in progress, skipping');
-      return;
-    }
-    if (!userInfo?.access_token || !isAuthenticatedRef.current) {
-      DLogger.log('LOCATION_CHECK_SKIP_NOT_AUTH', {
-        hasToken: !!userInfo?.access_token,
-        isAuthenticated: isAuthenticatedRef.current,
-      });
-      console.log('[RemoteNotification] Skipping location check - not authenticated');
-      return;
-    }
-
-    isCheckingRef.current = true;
-    DLogger.log('LOCATION_CHECK_START', {
-      appState: AppState.currentState,
-      isMoving,
-    }, true);
-    console.log('[RemoteNotification] Location check - authenticated:', isAuthenticatedRef.current, 'hasToken:', !!userInfo?.access_token);
-
-    try {
-      const position = await new Promise<any>((resolve, reject) => {
-        Geolocation.getCurrentPosition(resolve, reject, {
-          enableHighAccuracy: true,
-          timeout: 60000,
-          maximumAge: 10000,
-        });
-      });
-
-      const {latitude, longitude, accuracy} = position.coords;
-      DLogger.log('LOCATION_ACQUIRED', {latitude, longitude, accuracy});
-
-      if (lastLocationRef.current) {
-        const distance = calculateDistance(
-          lastLocationRef.current.latitude,
-          lastLocationRef.current.longitude,
-          latitude,
-          longitude,
-        );
-        setIsMoving(distance > 10);
-        DLogger.log('LOCATION_MOVED', {distanceMeters: Math.round(distance), isMoving: distance > 10});
-      }
-
-      lastLocationRef.current = {latitude, longitude};
-
-      // Read content preferences so personalized tips are generated
-      let contentPreferences: string[] = [];
-      try {
-        const prefsStr = await AsyncStorage.getItem('contentPreferences');
-        if (prefsStr) {contentPreferences = JSON.parse(prefsStr);}
-      } catch (_) {}
-
-      DLogger.log('LOCATION_REQUEST_SENDING', {latitude, longitude, contentPreferences}, true);
-      console.log('[RemoteNotification] Sending location to server:', {latitude, longitude});
-
-      const response = await fetch(`${BASE_URL}/endpoint`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${userInfo.access_token}`,
-        },
-        body: JSON.stringify({latitude, longitude, contentPreferences}),
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-
-      const result = await response.json();
-      DLogger.log('LOCATION_RESPONSE_RECEIVED', {
-        httpStatus: response.status,
-        status: result?.status,
-        location: result?.location,
-        type: result?.type,
-      }, true);
-      await DLogger.updateState({
-        lastLocationPoll: {
-          timestamp: new Date().toISOString(),
-          result: result?.status ?? `HTTP ${response.status}`,
-          coords: {latitude, longitude},
-        },
-      });
-      console.log('[RemoteNotification] Location response:', result);
-
-      if (result.status === 'success' && result.location) {
-        DLogger.log('GEOFENCE_TRIGGERED', {location: result.location, type: result.type}, true);
-        console.log(`[RemoteNotification] Geofence detected: ${result.location} (${result.type})`);
-      }
-    } catch (error: any) {
-      DLogger.log('LOCATION_CHECK_ERROR', {
-        error: String(error?.message ?? error),
-        is401: error?.message?.includes('401'),
-      }, true);
-      console.error('[RemoteNotification] Location check error:', error);
-      if (error instanceof Error && error.message.includes('401')) {
-        isAuthenticatedRef.current = false;
-      }
-    } finally {
-      isCheckingRef.current = false;
-    }
-  }, [userInfo?.access_token, isMoving]);
-
   useEffect(() => {
     const setup = async () => {
       DLogger.log('SETUP_CHECK', {
@@ -289,94 +155,10 @@ const RemoteNotification: React.FC = () => {
           }
         }
 
-        // Android: native GeofencingClient handles all location-based notifications.
-        // Skip JS polling and BackgroundFetch to prevent duplicate notifications.
-        if (Platform.OS !== 'android') {
-          DLogger.log('LOCATION_INTERVAL_START', {intervalMs: isMoving ? 30000 : 60000});
-          await locationCheck();
-          locationIntervalRef.current = setInterval(
-            locationCheck,
-            isMoving ? 30000 : 60000,
-          );
-
-          const appStateSubscription = AppState.addEventListener(
-            'change',
-            nextState => {
-              DLogger.log('APPSTATE_CHANGE', {nextState, prevState: AppState.currentState});
-              if (nextState === 'active') {
-                DLogger.log('APPSTATE_ACTIVE_LOCATION_TRIGGER', {});
-                locationCheck();
-              }
-            },
-          );
-          appStateSubRef.current = appStateSubscription;
-
-          DLogger.log('BG_FETCH_CONFIGURE_START', {minimumFetchInterval: 15});
-          const bfStatus = await BackgroundFetch.configure(
-            {
-              minimumFetchInterval: 15,
-              stopOnTerminate: false,
-              startOnBoot: true,
-              enableHeadless: true,
-            },
-            async (taskId: string) => {
-              DLogger.log('BG_FETCH_TASK_FIRED', {taskId}, true);
-              await DLogger.updateState({
-                lastBgFetchExecution: {timestamp: new Date().toISOString(), taskId},
-              });
-              if (isCheckingRef.current) {
-                BackgroundFetch.finish(taskId);
-                return;
-              }
-              try {
-                const position = await new Promise<any>((resolve, reject) => {
-                  Geolocation.getCurrentPosition(resolve, reject, {
-                    enableHighAccuracy: false,
-                    timeout: 30000,
-                    maximumAge: 60000,
-                  });
-                });
-                const {latitude, longitude} = position.coords;
-                let contentPreferences: string[] = [];
-                try {
-                  const prefsStr = await AsyncStorage.getItem('contentPreferences');
-                  if (prefsStr) {contentPreferences = JSON.parse(prefsStr);}
-                } catch (_) {}
-                const response = await fetch(`${BASE_URL}/endpoint`, {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${userInfo.access_token}`,
-                  },
-                  body: JSON.stringify({latitude, longitude, contentPreferences}),
-                });
-                if (response.ok) {
-                  const result = await response.json();
-                  DLogger.log('BG_FETCH_RESPONSE', {status: result?.status, location: result?.location}, true);
-                  await DLogger.updateState({
-                    lastLocationPoll: {
-                      timestamp: new Date().toISOString(),
-                      result: result?.status ?? `HTTP ${response.status}`,
-                      coords: {latitude, longitude},
-                    },
-                  });
-                }
-              } catch (error: any) {
-                DLogger.log('BG_FETCH_ERROR', {error: String(error?.message)}, true);
-              }
-              BackgroundFetch.finish(taskId);
-            },
-            async (taskId: string) => {
-              DLogger.log('BG_FETCH_TASK_TIMEOUT', {taskId}, true);
-              BackgroundFetch.finish(taskId);
-            },
-          );
-          await DLogger.updateState({bgFetchConfigureStatus: bfStatus});
-          await BackgroundFetch.start();
-          DLogger.log('BG_FETCH_STARTED', {status: bfStatus});
-        } else {
-          DLogger.log('POLLING_SKIPPED_NATIVE_GEOFENCE', {platform: 'android'});
-        }
+        // Native GeofencingClient (Android) / CLLocationManager (iOS) handles all
+        // location-based notifications on both platforms — no JS polling or
+        // BackgroundFetch needed here.
+        DLogger.log('POLLING_SKIPPED_NATIVE_GEOFENCE', {platform: Platform.OS});
       } catch (error: any) {
         DLogger.log('SETUP_ERROR', {error: String(error?.message)}, true);
         console.error('[RemoteNotification] Setup error:', error);
@@ -385,21 +167,7 @@ const RemoteNotification: React.FC = () => {
     };
 
     if (userInfo?.access_token) {setup();}
-
-    return () => {
-      if (locationIntervalRef.current) {
-        clearInterval(locationIntervalRef.current);
-        locationIntervalRef.current = null;
-      }
-      if (appStateSubRef.current) {
-        appStateSubRef.current.remove();
-        appStateSubRef.current = null;
-      }
-    };
-  // isMoving intentionally omitted: including it would cause the interval to be
-  // cleared and never recreated (setupCompleted blocks re-setup).
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userInfo?.access_token, locationCheck]);
+  }, [userInfo?.access_token]);
 
   return null;
 };

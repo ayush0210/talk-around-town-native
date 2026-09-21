@@ -15,7 +15,7 @@ import MapView, {Marker, PROVIDER_GOOGLE} from 'react-native-maps';
 import {RouteProp} from '@react-navigation/native';
 import {NativeStackNavigationProp} from '@react-navigation/native-stack';
 import {useFocusEffect} from '@react-navigation/native';
-import {Location} from '../types';
+import {Location, LocationDetail, SavedLocation} from '../types';
 import {AuthContext} from '../context/AuthContext';
 import {fetchWithAuth} from '../api/auth';
 import Spinner from 'react-native-loading-spinner-overlay';
@@ -23,16 +23,12 @@ import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
 import {BASE_URL} from '../config';
 import GeofenceService from '../services/GeofenceService';
+import EditLocationModal from '../components/EditLocationModal';
 
 type RootStackParamList = {
   LocationList: {
     locations: Location[];
-    details: Array<{
-      id: number; // Make sure this is defined as number, not string
-      title: string;
-      description: string;
-      pinColor: string;
-    }>;
+    details: LocationDetail[];
   };
 };
 
@@ -47,13 +43,15 @@ const LocationListScreen: React.FC<LocationListScreenProps> = ({
 }) => {
   const {userInfo} = useContext(AuthContext);
   const [selectedLocation, setSelectedLocation] = useState<number | null>(null);
-  const [locationsList, setLocationsList] = useState(
+  const [locationsList, setLocationsList] = useState<Location[]>(
     route.params?.locations || [],
   );
-  const [locationDetails, setLocationDetails] = useState(
+  const [locationDetails, setLocationDetails] = useState<LocationDetail[]>(
     route.params?.details || [],
   );
   const [loading, setLoading] = useState(false);
+  const [editingLocation, setEditingLocation] = useState<SavedLocation | null>(null);
+  const [showEditModal, setShowEditModal] = useState(false);
 
   console.log('Initial details from params:', route.params?.details);
 
@@ -229,6 +227,21 @@ const LocationListScreen: React.FC<LocationListScreenProps> = ({
 
   const mapRef = React.useRef<MapView>(null);
 
+  const openEditModal = (index: number) => {
+    const item = locationsList[index];
+    const detail = locationDetails[index];
+    if (!item || !detail) {return;}
+    setEditingLocation({
+      id: detail.id,
+      name: detail.title,
+      type: detail.type,
+      description: detail.description,
+      latitude: item.latitude,
+      longitude: item.longitude,
+    });
+    setShowEditModal(true);
+  };
+
   const renderItem = ({item, index}: {item: any; index: number}) => (
     <TouchableOpacity
       style={[
@@ -251,6 +264,15 @@ const LocationListScreen: React.FC<LocationListScreenProps> = ({
           {/* {locationDetails[index]?.id ? ` (ID: ${locationDetails[index].id})` : ''} */}
         </Text>
         <View style={styles.spacer} />
+        <TouchableOpacity
+          style={styles.editButton}
+          onPress={() => openEditModal(index)}>
+          <Icon
+            name="edit"
+            size={20}
+            color={selectedLocation === index ? '#fff' : '#007AFF'}
+          />
+        </TouchableOpacity>
         <TouchableOpacity
           style={styles.deleteButton}
           onPress={() => {
@@ -350,7 +372,7 @@ const LocationListScreen: React.FC<LocationListScreenProps> = ({
                   title={
                     locationDetails[index]?.title || `Location ${index + 1}`
                   }
-                  description={locationDetails[index]?.description}
+                  description={locationDetails[index]?.description ?? undefined}
                   pinColor={selectedLocation === index ? '#007AFF' : '#FF3B30'}
                   onPress={() => setSelectedLocation(index)}
                 />
@@ -368,6 +390,14 @@ const LocationListScreen: React.FC<LocationListScreenProps> = ({
           ListEmptyComponent={renderEmptyList}
         />
       </View>
+
+      <EditLocationModal
+        visible={showEditModal}
+        location={editingLocation}
+        token={userInfo?.access_token ?? null}
+        onClose={() => setShowEditModal(false)}
+        onSaved={fetchLocations}
+      />
     </LinearGradient>
   );
 };
@@ -450,6 +480,10 @@ const styles = StyleSheet.create({
   },
   spacer: {
     flex: 1,
+  },
+  editButton: {
+    padding: 5,
+    marginRight: 4,
   },
   deleteButton: {
     padding: 5,

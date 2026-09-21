@@ -51,7 +51,6 @@ import EventSource from 'react-native-event-source';
 import {AuthContext} from '../context/AuthContext';
 import {NativeStackNavigationProp} from '@react-navigation/native-stack';
 import {fetchWithAuth} from '../api/auth';
-import PersonalizationSurvey from '../components/PersonalizationSurvey';
 import TipsModal from '../components/MainScreen/TipsModal';
 import {useCache} from '../hooks/useCache';
 import {CopilotStep, useCopilot, walkthroughable} from 'react-native-copilot';
@@ -59,7 +58,10 @@ import PreferencesCard from '../components/MainScreen/PreferencesCard';
 import {BASE_URL, WS_BASE_URL} from '../config';
 import {OFFLINE_TIPS} from '../data/offlineTips';
 import ActivitySuggestionModal from '../components/ActivitySuggestionModal';
-import {ACTIVITY_CATEGORIES} from '../data/activities';
+import {ACTIVITY_CATEGORIES, ALL_ACTIVITIES} from '../data/activities';
+import {LOCATION_TYPES} from '../data/locationTypes';
+import {LocationDetail} from '../types';
+import {normalizeDescriptionInput} from '../utils/locationFormUtils';
 
 if (Platform.OS === 'android') {
   UIManager.setLayoutAnimationEnabledExperimental?.(true);
@@ -143,7 +145,7 @@ const MapViewModal = React.memo(function MapViewModal({
   visible: boolean;
   onClose: () => void;
   locations: Location[];
-  details: Array<{title: string; description: string; pinColor: string}>;
+  details: LocationDetail[];
   initialRegion: Location | null;
   token: string;
   onRefresh: () => Promise<void>;
@@ -167,15 +169,12 @@ const MapViewModal = React.memo(function MapViewModal({
   }, []);
 
   const addLocation = useCallback(async () => {
-    if (
-      !newLocation ||
-      !name.trim() ||
-      !description.trim() ||
-      !selectedOption
-    ) {
+    // Description and activities are optional — only name, type, and a picked
+    // point on the map are required to save a location.
+    if (!newLocation || !name.trim() || !selectedOption) {
       Alert.alert(
         'Missing Information',
-        'Please enter a name, description and select a location type.',
+        'Please enter a name and select a location type.',
       );
       return;
     }
@@ -194,7 +193,6 @@ const MapViewModal = React.memo(function MapViewModal({
   }, [
     newLocation,
     name,
-    description,
     selectedOption,
     token,
     onRefresh,
@@ -218,7 +216,7 @@ const MapViewModal = React.memo(function MapViewModal({
             latitude: newLocation.latitude,
             longitude: newLocation.longitude,
             name: name.trim(),
-            description: description.trim(),
+            description: normalizeDescriptionInput(description),
             type: selectedOption,
           }),
         },
@@ -228,7 +226,7 @@ const MapViewModal = React.memo(function MapViewModal({
         const isDuplicate = body.error?.toLowerCase().includes('already exists');
         Alert.alert(
           isDuplicate ? 'Duplicate Location' : 'Error',
-          body.error || 'Failed to add location. Please try again.',
+          body.message || body.error || 'Failed to add location. Please try again.',
         );
         return;
       }
@@ -348,37 +346,7 @@ const MapViewModal = React.memo(function MapViewModal({
                       placeholderStyle={styles.dropdownPlaceholder}
                       selectedTextStyle={styles.dropdownSelected}
                       itemTextStyle={{color: '#1F2937'}}
-                      data={[
-                        {label: 'Park / outside', value: 'Park / outside'},
-                        {label: 'School / daycare', value: 'School / daycare'},
-                        {
-                          label: "Friend / relative's home",
-                          value: "Friend / relative's home",
-                        },
-                        {label: 'Museum', value: 'Museum'},
-                        {
-                          label: 'Athletic event / stadium',
-                          value: 'Athletic event / stadium',
-                        },
-                        {label: 'Restaurant', value: 'Restaurant'},
-                        {label: 'Library', value: 'Library'},
-                        {
-                          label: 'Grocery / big box store',
-                          value: 'Grocery / big box store',
-                        },
-                        {
-                          label: 'Office building (e.g., medical or therapy office)',
-                          value: 'Office building',
-                        },
-                        {
-                          label: 'In a vehicle (e.g., car, bus)',
-                          value: 'In a vehicle',
-                        },
-                        {
-                          label: 'Faith-based organization',
-                          value: 'Faith-based organization',
-                        },
-                      ]}
+                      data={LOCATION_TYPES}
                       maxHeight={300}
                       labelField="label"
                       valueField="value"
@@ -397,7 +365,7 @@ const MapViewModal = React.memo(function MapViewModal({
                       blurOnSubmit={false}
                     />
                     <TextInput
-                      placeholder="Description"
+                      placeholder="Description (optional)"
                       style={[styles.input, styles.textArea]}
                       value={description}
                       onChangeText={setDescription}
@@ -528,18 +496,6 @@ const MapViewModal = React.memo(function MapViewModal({
 });
 
 // ---- helpers
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
-const REMIND_EVERY_DAYS = 2;
-
-const surveyKeys = (userKey: string) => ({
-  completed: `survey_completed:${userKey}`,
-  lastPrompt: `survey_last_prompt:${userKey}`,
-});
-
-const isDue = (lastPromptTs?: number | null, days = REMIND_EVERY_DAYS) => {
-  if (!lastPromptTs) {return true;} // never prompted → show
-  return Date.now() - Number(lastPromptTs) >= days * MS_PER_DAY;
-};
 
 // ===== Age-based child resolution helpers =====
 type AgeParseResult = {
@@ -649,9 +605,7 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
   const [userChildren, setUserChildren] = useState<Child[]>([]);
   const [location, setLocation] = useState<Location | null>(null);
   const [locations, setLocations] = useState<Location[]>([]);
-  const [details, setDetails] = useState<
-    Array<{title: string; description: string; pinColor: string}>
-  >([]);
+  const [details, setDetails] = useState<LocationDetail[]>([]);
   const [newLocation, setNewLocation] = useState<Location | null>(null);
 
   // ── NEW: local WS state ────────────────────────────────
@@ -709,9 +663,6 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
   >([]);
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
 
-  const [showSurvey, setShowSurvey] = useState(false);
-  const [surveyCompleted, setSurveyCompleted] = useState(false);
-  const [bootChecked, setBootChecked] = useState(false); // ensure we decide once per mount
   const [tourRunning, setTourRunning] = useState(false);
   const [showHelperTip, setShowHelperTip] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
@@ -724,70 +675,9 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
     userInfo?.email ||
     'anon';
 
-  const KEYS = surveyKeys(userKey);
-
   // Per-user walkthrough key so tour runs once after login
   const HAS_SEEN_WALKTHROUGH_KEY = `@hasSeenWalkthrough:${userKey}`;
 
-  const loadStatus = useCallback(async () => {
-    // Don't show survey until the walkthrough is done — prevents both appearing at once
-    const hasSeenWalkthrough = await AsyncStorage.getItem(HAS_SEEN_WALKTHROUGH_KEY);
-    if (!hasSeenWalkthrough) {
-      setBootChecked(true);
-      return;
-    }
-
-    // 1) server completion check
-    let completed = false;
-    try {
-      const res = await fetchWithAuth(
-        `${API_ENDPOINTS.BASE_URL}/api/personalization/survey-status`,
-        {
-          method: 'GET',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${userInfo?.access_token}`,
-          },
-        },
-      );
-      if (res.ok) {
-        const json = await res.json();
-        completed = !!json?.hasCompletedSurvey;
-      }
-    } catch (_) {
-      // ignore network errors; fall back to local flags
-    }
-
-    // 2) fallback to local flag
-    if (!completed) {
-      const localCompleted = await AsyncStorage.getItem(KEYS.completed);
-      completed = localCompleted === 'true';
-    }
-
-    setSurveyCompleted(completed);
-
-    // Demo rollout: show the refreshed survey once per Home screen mount for
-    // every signed-in user, including people who completed the older version.
-    // Completion is still retained for the Settings badge and saved answers.
-    setShowSurvey(true);
-    setBootChecked(true);
-  }, [userInfo?.access_token, KEYS.completed, HAS_SEEN_WALKTHROUGH_KEY]);
-
-  // First mount → decide whether to show
-  useEffect(() => {
-    loadStatus();
-  }, [loadStatus]);
-
-  // Optional: re-evaluate when screen regains focus (prevents accidental double prompts)
-  useFocusEffect(
-    useCallback(() => {
-      if (!bootChecked) {return;}
-      // re-check on focus only if not completed & we're not already showing it
-      if (!surveyCompleted && !showSurvey) {
-        loadStatus();
-      }
-    }, [bootChecked, surveyCompleted, showSurvey, loadStatus]),
-  );
   const WalkthroughableView = walkthroughable(View);
 
   const {start, copilotEvents} = useCopilot();
@@ -819,7 +709,6 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
     const handleStop = async () => {
       setTourRunning(false);
       await AsyncStorage.setItem(HAS_SEEN_WALKTHROUGH_KEY, 'true');
-      loadStatus();
     };
 
     copilotEvents.on('start', handleStart);
@@ -829,31 +718,7 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
       copilotEvents.off('start', handleStart);
       copilotEvents.off('stop', handleStop);
     };
-  }, [copilotEvents, HAS_SEEN_WALKTHROUGH_KEY, loadStatus]);
-
-  // Handlers coming from the survey
-  const handleSurveyComplete = async (data: any) => {
-    try {
-      await fetchWithAuth(`${API_ENDPOINTS.BASE_URL}/api/personalization/survey`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${userInfo?.access_token}`,
-        },
-        body: JSON.stringify({surveyData: data}),
-      });
-    } catch (e) {
-      console.error('[Survey] Failed to save survey to server:', e);
-    }
-    await AsyncStorage.setItem(KEYS.completed, 'true');
-    setSurveyCompleted(true);
-  };
-
-  const handleSurveySkip = async () => {
-    await AsyncStorage.setItem(KEYS.completed, 'true');
-    setSurveyCompleted(true);
-    setShowSurvey(false);
-  };
+  }, [copilotEvents, HAS_SEEN_WALKTHROUGH_KEY]);
 
   // --- Animation Setup ---
   // 1. Use a ref to hold the animated value. 0 = blurred, 1 = focused.
@@ -1609,6 +1474,18 @@ Try asking about one of these topics!`;
     domain?: string;
   } {
     const q = query.toLowerCase();
+
+    // 0. Approved activity names (e.g. "Bed time") always unlock the query,
+    //    even if a variant spelling ("bedtime") would otherwise look out-of-scope.
+    //    Normalize spaces/hyphens so "bedtime" matches "Bed time" either way.
+    const qNorm = q.replace(/[\s-]+/g, '');
+    const matchesApprovedActivity = ALL_ACTIVITIES.some(activity => {
+      const a = activity.toLowerCase();
+      return q.includes(a) || qNorm.includes(a.replace(/[\s-]+/g, ''));
+    });
+    if (matchesApprovedActivity) {
+      return {valid: true};
+    }
 
     // 1. Check for explicitly out-of-scope topics (HARD REJECT)
     for (const pattern of OUT_OF_SCOPE_PATTERNS) {
@@ -2578,10 +2455,6 @@ Try asking about one of these topics!`;
     );
   }
 
-  if (!bootChecked) {
-    return <View style={{flex: 1, backgroundColor: 'white'}} />; // or skeleton
-  }
-
   // Main render (no ScrollView)
   return (
     <>
@@ -2589,12 +2462,6 @@ Try asking about one of these topics!`;
         barStyle="light-content"
         translucent
         backgroundColor="transparent"
-      />
-      <PersonalizationSurvey
-        visible={showSurvey}
-        onClose={() => setShowSurvey(false)} // close from back button/etc
-        onComplete={handleSurveyComplete}
-        onSkip={handleSurveySkip}
       />
       <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
         <View style={{flex: 1}} onLayout={() => setReady(true)}>
@@ -3539,6 +3406,11 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 0,
     right: 0,
+    // Bounded height so the inner ScrollView can actually scroll — without this,
+    // an absolutely-positioned view with no `top` just grows to fit its content
+    // (the long activities chip list pushed the top of the form off-screen with
+    // nothing left to scroll it back into view).
+    maxHeight: '82%',
     backgroundColor: 'white',
     borderRadius: 20,
     padding: 20,
@@ -3581,25 +3453,6 @@ const styles = StyleSheet.create({
   },
   addButtonText: {color: '#FFFFFF', fontSize: 16, fontWeight: '600'},
 
-  // Survey button
-  surveyPromptButton: {
-    borderRadius: 12,
-    overflow: 'hidden',
-    marginTop: 12,
-  },
-  surveyButtonGradient: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-  },
-  surveyButtonText: {
-    color: '#fff',
-    fontSize: 14,
-    fontWeight: '600',
-    marginLeft: 6,
-  },
   personalizationIndicator: {
     flexDirection: 'row',
     alignItems: 'center',
