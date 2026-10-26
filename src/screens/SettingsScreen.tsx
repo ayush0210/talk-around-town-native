@@ -24,7 +24,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import ChildInfoModal from './ChildInfoModal';
 import {useChildrenInfo} from '../hooks/useChildrenInfo';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
-import PersonalizationSurvey from '../components/PersonalizationSurvey';
+import PersonalizationScreen from './PersonalizationScreen';
+import ChildSelector from '../components/Personalization/ChildSelector';
+import SavedPreferencesSummary from '../components/Personalization/SavedPreferencesSummary';
+import {getChildPersonalization} from '../services/PersonalizationDataSource';
+import {ChildPersonalization} from '../types/personalization';
 import {fetchWithAuth} from '../api/auth';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import {LayoutDashboard} from 'lucide-react-native';
@@ -41,6 +45,7 @@ const API_ENDPOINTS = {
 
 interface SettingsScreenProps {
   navigation: NavigationProp<any>;
+  route?: any;
 }
 
 // Tip type for saved/liked tips
@@ -53,7 +58,7 @@ interface Tip {
   categories?: string[];
 }
 
-const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation}) => {
+const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation, route}) => {
   const {userInfo, logout, deleteAccount, isAdmin} =
     useContext<any>(AuthContext);
   // Session Recording feature disabled for this build.
@@ -84,13 +89,12 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation}) => {
   const currentSound = React.useRef<any>(null);
   const nav = useNavigation();
 
-  // Personalization survey state
-  const [showPersonalizationSurvey, setShowPersonalizationSurvey] =
-    useState(false);
-  const [surveyCompleted, setSurveyCompleted] = useState(false);
-  const [surveyData, setSurveyData] = useState<any>(null);
-  const [hasSurveyPersonalization, setHasSurveyPersonalization] =
-    useState(false);
+  // Personalization state
+  const [showPersonalizationScreen, setShowPersonalizationScreen] = useState(false);
+  const [personalizationChildId, setPersonalizationChildId] = useState<number | null>(null);
+  const [personalizationByChild, setPersonalizationByChild] = useState<
+    Record<number, ChildPersonalization>
+  >({});
 
   // Report an Issue state
   const [showReportIssueModal, setShowReportIssueModal] = useState(false);
@@ -259,59 +263,40 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation}) => {
     }
   };
 
-  // Survey completion handler
-  const handleSurveyComplete = async (completedSurveyData: any) => {
-    try {
-      const response = await fetchWithAuth(
-        `${API_ENDPOINTS.BASE_URL}/api/personalization/survey`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${userInfo.access_token}`,
-          },
-          body: JSON.stringify({
-            surveyData: completedSurveyData,
-            completedAt: new Date().toISOString(),
-          }),
-        },
-      );
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.error || 'Failed to save survey');
-      }
-
-      setSurveyData(completedSurveyData);
-      setSurveyCompleted(true);
-      setHasSurveyPersonalization(true);
-    } catch (error) {
-      console.error('Survey completion error:', error);
-      Alert.alert(
-        'Error',
-        'Failed to save your preferences. Please try again.',
-      );
-    }
-  };
-
   useFocusEffect(
     useCallback(() => {
       loadContentPreferences();
-      // Check server for survey completion status so the badge persists across app launches
-      if (userInfo?.access_token) {
-        fetch(`${BASE_URL}/api/personalization/survey-status`, {
-          headers: {Authorization: `Bearer ${userInfo.access_token}`},
-        })
-          .then(r => (r.ok ? r.json() : null))
-          .then(json => {
-            if (json?.hasCompletedSurvey) {
-              setSurveyCompleted(true);
-            }
-          })
-          .catch(() => {});
-      }
-    }, [userInfo?.access_token]),
+    }, []),
   );
+
+  // Deep-link from PersonalizationScreen's empty-child state: open the
+  // existing add-child flow automatically when routed here for that reason.
+  useEffect(() => {
+    if (route?.params?.openAddChild) {
+      setShowChildInfo(true);
+    }
+  }, [route?.params?.openAddChild]);
+
+  // Default the personalization section to the first child once children load.
+  useEffect(() => {
+    if (personalizationChildId === null && childrenInfo.length > 0) {
+      setPersonalizationChildId(childrenInfo[0].id);
+    }
+  }, [childrenInfo, personalizationChildId]);
+
+  // Load the saved personalization summary for whichever child is selected.
+  useEffect(() => {
+    if (personalizationChildId === null) {return;}
+    let cancelled = false;
+    getChildPersonalization(personalizationChildId).then(record => {
+      if (!cancelled) {
+        setPersonalizationByChild(prev => ({...prev, [personalizationChildId]: record}));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [personalizationChildId, showPersonalizationScreen]);
 
   // Handle children info button press with error handling
   const handleChildrenInfoPress = () => {
@@ -1074,28 +1059,30 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation}) => {
                 <Icon name="chevron-right" size={20} color="#1F2937" />
               </Pressable>
 
-              <Pressable
-                style={styles.dangerMenuItem}
-                onPress={() => setShowPersonalizationSurvey(true)}>
-                <View style={styles.itemLeft}>
-                  <Icon
-                    name="psychology"
-                    size={22}
-                    color="#6366F1"
-                    style={styles.menuIcon}
-                  />
-                  <Text style={styles.menuText}>Personalization Survey</Text>
-                  {surveyCompleted && (
-                    <View style={styles.completedBadge}>
-                      <Icon name="check-circle" size={16} color="#4CAF50" />
-                    </View>
-                  )}
-                </View>
-
-                <Icon name="chevron-right" size={20} color="#1F2937" />
-              </Pressable>
             </View>
 
+            {/* Personalization Section */}
+            <View style={styles.section}>
+              <Text style={styles.sectionTitle}>Personalization</Text>
+              <ChildSelector
+                children={childrenInfo}
+                selectedChildId={personalizationChildId}
+                onSelect={setPersonalizationChildId}
+                onAddChild={handleChildrenInfoPress}
+              />
+              {childrenInfo.length > 0 && personalizationChildId !== null && (
+                <View style={{marginTop: 12}}>
+                  <SavedPreferencesSummary
+                    childName={
+                      childrenInfo.find(c => c.id === personalizationChildId)?.nickname ||
+                      'your child'
+                    }
+                    personalization={personalizationByChild[personalizationChildId] ?? null}
+                    onEdit={() => setShowPersonalizationScreen(true)}
+                  />
+                </View>
+              )}
+            </View>
 
             {/* Error banner for children info */}
             {childrenError && !isFromCache && (
@@ -1112,48 +1099,6 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation}) => {
                   style={styles.retryButton}>
                   <Text style={styles.retryButtonText}>Retry</Text>
                 </TouchableOpacity>
-              </View>
-            )}
-
-            {/* Developer diagnostics */}
-            {(
-              <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Developer</Text>
-                <Pressable
-                  style={styles.menuItem}
-                  onPress={() => navigation.navigate('Diagnostics' as any)}>
-                  <View style={styles.itemLeft}>
-                    <Icon
-                      name="bug-report"
-                      size={22}
-                      color="#dc2626"
-                      style={styles.menuIcon}
-                    />
-                    <View style={styles.menuTextContainer}>
-                      <Text style={styles.menuText}>Notification Diagnostics</Text>
-                      <Text style={styles.cacheSubtext}>Pipeline debug screen</Text>
-                    </View>
-                  </View>
-                  <Icon name="chevron-right" size={20} color="#1F2937" />
-                </Pressable>
-
-                <Pressable
-                  style={styles.menuItem}
-                  onPress={() => navigation.navigate('PersonalizationMockup' as any)}>
-                  <View style={styles.itemLeft}>
-                    <Icon
-                      name="auto-awesome"
-                      size={22}
-                      color="#dc2626"
-                      style={styles.menuIcon}
-                    />
-                    <View style={styles.menuTextContainer}>
-                      <Text style={styles.menuText}>Personalization Mockups</Text>
-                      <Text style={styles.cacheSubtext}>Concept review screen</Text>
-                    </View>
-                  </View>
-                  <Icon name="chevron-right" size={20} color="#1F2937" />
-                </Pressable>
               </View>
             )}
 
@@ -1343,12 +1288,19 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation}) => {
           </SafeAreaView>
         </Modal>
 
-        {/* Personalization Survey Modal */}
-        <PersonalizationSurvey
-          visible={showPersonalizationSurvey}
-          onClose={() => setShowPersonalizationSurvey(false)}
-          onComplete={handleSurveyComplete}
-        />
+        {/* Personalization Modal */}
+        {showPersonalizationScreen && (
+          <PersonalizationScreen
+            visible={showPersonalizationScreen}
+            initialChildId={personalizationChildId ?? undefined}
+            onClose={() => setShowPersonalizationScreen(false)}
+            onSaved={childId =>
+              getChildPersonalization(childId).then(record =>
+                setPersonalizationByChild(prev => ({...prev, [childId]: record})),
+              )
+            }
+          />
+        )}
 
         {/* Report an Issue Modal */}
         <Modal

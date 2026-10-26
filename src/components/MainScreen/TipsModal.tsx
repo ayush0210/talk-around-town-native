@@ -28,6 +28,11 @@ import {useCache} from '../../hooks/useCache';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import CardSkeleton from '../TipsModal/CardSkeleton';
 import {BASE_URL} from '../../config';
+import PersonalizationFeedCard from '../Personalization/PersonalizationFeedCard';
+import {
+  dismissFeedCardForSession,
+  shouldShowFeedCardForThisOpen,
+} from '../../services/PersonalizationDataSource';
 
 interface Tip {
   id: number | string;
@@ -54,7 +59,18 @@ interface TipsModalProps {
   isOnline?: boolean;
   onDismiss?: () => void;
   topInset?: number;
+  // Personalization in-feed card (frontend-only phase). Omit any of these to
+  // suppress the card entirely (e.g. no child to personalize for yet).
+  // `personalizationChildId` must be the SAME active child this tips session
+  // is for — it's what session/dismissal state below is keyed on, so one
+  // child's dismissal never suppresses another child's card.
+  personalizationChildId?: number;
+  personalizationChildName?: string;
+  personalizationQuickOptions?: string[];
+  onOpenPersonalization?: () => void;
 }
+
+const PERSONALIZATION_CARD_INSERT_INDEX = 1;
 
 const HEADER_HEIGHT = 60;
 
@@ -70,10 +86,41 @@ const TipsModal: React.FC<TipsModalProps> = ({
   isOnline = true,
   onDismiss,
   topInset = 0,
+  personalizationChildId,
+  personalizationChildName,
+  personalizationQuickOptions = [],
+  onOpenPersonalization,
 }) => {
   const {width: windowWidth} = useWindowDimensions();
   const {userInfo} = useContext<any>(AuthContext);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [showFeedCard, setShowFeedCard] = useState(false);
+
+  const canShowFeedCard =
+    typeof personalizationChildId === 'number' &&
+    !!personalizationChildName &&
+    !!onOpenPersonalization;
+
+  useEffect(() => {
+    if (showTipsModal && canShowFeedCard && typeof personalizationChildId === 'number') {
+      setShowFeedCard(shouldShowFeedCardForThisOpen(personalizationChildId));
+    } else if (!canShowFeedCard) {
+      setShowFeedCard(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showTipsModal, personalizationChildId]);
+
+  const dismissFeedCard = () => {
+    setShowFeedCard(false);
+    if (typeof personalizationChildId === 'number') {
+      dismissFeedCardForSession(personalizationChildId);
+    }
+  };
+
+  const openPersonalizationFromFeed = () => {
+    setShowFeedCard(false);
+    onOpenPersonalization?.();
+  };
   const [activeAudioKey, setActiveAudioKey] = useState<string | number | null>(
     null,
   );
@@ -379,6 +426,16 @@ const TipsModal: React.FC<TipsModalProps> = ({
               const key = tipKey(tip);
 
               return (
+                <React.Fragment key={`tip-frag-${key}`}>
+                {showFeedCard && index === PERSONALIZATION_CARD_INSERT_INDEX && (
+                  <PersonalizationFeedCard
+                    childName={personalizationChildName as string}
+                    quickOptions={personalizationQuickOptions}
+                    onPersonalize={openPersonalizationFromFeed}
+                    onNotNow={dismissFeedCard}
+                    onDismiss={dismissFeedCard}
+                  />
+                )}
                 <View key={`tip-${key}`} style={styles.tipItem}>
                   <View style={styles.tipCardShadow}>
                     <LinearGradient
@@ -473,6 +530,7 @@ const TipsModal: React.FC<TipsModalProps> = ({
                     </LinearGradient>
                   </View>
                 </View>
+                </React.Fragment>
               );
             })}
 

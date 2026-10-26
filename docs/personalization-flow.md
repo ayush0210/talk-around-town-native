@@ -2,7 +2,19 @@
 
 This describes what actually happens **today**, live, when a parent asks ENACT for tips. See [guardrails.md](./guardrails.md) for the content rules referenced below.
 
-> **Note on the personalization survey:** `PersonalizationSurvey.tsx` (the multi-question "learning focus / current goals" flow) appears in ENACT, but its answers are not yet part of this pipeline — a save-endpoint bug currently means they never reach the model (see "Known issues" at the bottom). That's a later phase, not something happening today. This doc only covers what's live.
+> **Two separate survey systems exist — don't confuse them.**
+> `PersonalizationSurvey.tsx` (the old, per-**user** "learning focus / current
+> goals" wizard) is what "Known issues" below describes: its answers still
+> don't reach the model (unfixed, unchanged, and no longer wired into
+> Settings). It's superseded, present in the codebase but unused.
+>
+> The current, working survey is `PersonalizationScreen.tsx` (the per-**child**
+> accordion: favorites / skills-in-progress / support needs), reachable from
+> Settings, the first-login flow, the in-feed card, and the quarterly review.
+> Its answers ARE stored server-side (`talk-around-town-backend`'s
+> `child_personalization_profiles` table) and DO reach the model — see
+> "Child personalization (new)" below for exactly how. See that backend
+> repo's `docs/child-personalization.md` for the full architecture.
 
 ## The short answer: where is personalization actually happening?
 
@@ -67,6 +79,32 @@ This is the embedding/preference-profile engine — the part that answers "where
 
 - Each tip is run through `sanitizeTipText()` (strips links/contact info/profanity) and checked against the allowed domains before being sent to ENACT's client.
 - `TipsModal.tsx` / `TipsScreen.tsx` render `title`/`body` as the tip; `details` — guaranteed to be a concrete example — renders as the smaller line beneath it. None of the scoring fields are currently displayed.
+
+## Child personalization (new)
+
+Separate from everything above. `MainScreen.tsx` resolves which child a
+query is about (existing `resolveChildrenFromQuery` logic) and now also
+sends that child's id in the WebSocket `start` message:
+`{type: 'start', prompt, contentPreferences, generateMode, childId}`.
+
+The backend (`index.js`) re-verifies that `childId` actually belongs to the
+authenticated user before using it for anything (never trusts a client-
+supplied id) — an unowned or missing id is simply treated as "no
+personalization context," not an error. When valid, it flows into:
+
+- `generateTipsStreamNDJSON` — injects the child's approved favorites/
+  skills/support-needs as a clearly-delimited `CHILD_PROFILE` data block in
+  the prompt (never as instructions — see the backend doc's "Prompt-injection
+  boundary").
+- `buildGeneratedTipScoringContext` / `scoreSingleGeneratedTip` /
+  `getContextualPersonalizedTips` — blends a new `survey_personalization`
+  term into the existing `personal_match` score (see the backend doc's
+  "Ranking weights"). The `0.65/0.35/0.25` top-level formula in step 4 above
+  is unchanged; only what feeds the `0.35` (personalization) term changed.
+
+Missing survey data (no childId resolved, or the child has no saved
+profile) is a complete no-op — every code path above degrades to exactly
+today's existing behavior.
 
 ## Known issues (not fixed in this change)
 

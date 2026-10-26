@@ -62,6 +62,17 @@ import {ACTIVITY_CATEGORIES, ALL_ACTIVITIES} from '../data/activities';
 import {LOCATION_TYPES} from '../data/locationTypes';
 import {LocationDetail} from '../types';
 import {normalizeDescriptionInput} from '../utils/locationFormUtils';
+import PersonalizationScreen from './PersonalizationScreen';
+import QuarterlyReviewCard from '../components/Personalization/QuarterlyReviewCard';
+import {
+  getChildPersonalization,
+  hasHandledFirstLoginSurvey,
+  isReviewDue,
+  markFirstLoginSurveyHandled,
+  markPersonalizationReviewed,
+} from '../services/PersonalizationDataSource';
+import {getChildAgeYears, getChildDisplayName} from '../utils/childAge';
+import {FAVORITES_BY_AGE} from '../data/personalizationOptionsByAge';
 
 if (Platform.OS === 'android') {
   UIManager.setLayoutAnimationEnabledExperimental?.(true);
@@ -601,6 +612,24 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
   const [showActivitiesModal, setShowActivitiesModal] = useState(false);
   const pendingAlertRef = useRef<(() => void) | null>(null);
 
+  // Personalization (frontend-only phase — see PersonalizationDataSource)
+  //
+  // `activeChildId` is the SINGLE authoritative child for the current advice
+  // session: selected child → request payload → WS generation → advice modal
+  // → in-feed card → personalization navigation all read this one value.
+  // It is set exactly where a request unambiguously resolves a child (below,
+  // and in the child-disambiguation-modal flow) — NEVER derived by scanning
+  // `userChildren` for "the first one with a numeric id," which is the bug
+  // that showed one child's advice session with another child's in-feed
+  // personalization card.
+  const [activeChildId, setActiveChildId] = useState<number | null>(null);
+  const [showPersonalizationScreen, setShowPersonalizationScreen] = useState(false);
+  const [personalizationInitialChildId, setPersonalizationInitialChildId] = useState<
+    number | undefined
+  >(undefined);
+  const [quarterlyReviewChild, setQuarterlyReviewChild] = useState<Child | null>(null);
+  const [quarterlyReviewDismissed, setQuarterlyReviewDismissed] = useState(false);
+
   // Data
   const [userChildren, setUserChildren] = useState<Child[]>([]);
   const [location, setLocation] = useState<Location | null>(null);
@@ -709,6 +738,15 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
     const handleStop = async () => {
       setTourRunning(false);
       await AsyncStorage.setItem(HAS_SEEN_WALKTHROUGH_KEY, 'true');
+
+      // First-login flow: show the full personalization survey once, right
+      // after the onboarding walkthrough finishes, unless this account has
+      // already completed or skipped it.
+      const alreadyHandled = await hasHandledFirstLoginSurvey(userKey);
+      if (!alreadyHandled) {
+        setPersonalizationInitialChildId(undefined);
+        setShowPersonalizationScreen(true);
+      }
     };
 
     copilotEvents.on('start', handleStart);
@@ -718,7 +756,83 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
       copilotEvents.off('start', handleStart);
       copilotEvents.off('stop', handleStop);
     };
-  }, [copilotEvents, HAS_SEEN_WALKTHROUGH_KEY]);
+  }, [copilotEvents, HAS_SEEN_WALKTHROUGH_KEY, userKey]);
+
+  // Resolves to the single unambiguous child for anything personalization-
+  // related. `activeChildId` (set by an actual resolved request/selection)
+  // is authoritative; the ONLY fallback is "this account has exactly one
+  // child," which isn't a guess — there is no other child it could be. With
+  // 2+ children and no active session yet, this is `null` on purpose: never
+  // silently pick one.
+  const derivedActiveChildId =
+    activeChildId ?? (userChildren.length === 1 ? userChildren[0]?.id ?? null : null);
+  const activeChild =
+    userChildren.find(c => c.id === derivedActiveChildId) ?? null;
+
+  // If the previously-active child is no longer in the account's child list
+  // (e.g. removed while the advice modal was open), fail safe: clear it
+  // rather than letting `derivedActiveChildId`'s single-child fallback (or
+  // any future logic) silently substitute a different child.
+  useEffect(() => {
+    if (activeChildId !== null && !userChildren.some(c => c.id === activeChildId)) {
+      setActiveChildId(null);
+    }
+  }, [userChildren, activeChildId]);
+
+  // Quarterly personalization review: check the ACTIVE child's
+  // lastReviewedAt (mock-eligibility only — see PersonalizationDataSource.isReviewDue).
+  // Scoped to derivedActiveChildId, not "some child in the array," so Mike
+  // being due for review never surfaces Ankit's (or vice versa).
+  useEffect(() => {
+    if (derivedActiveChildId === null || !activeChild) {
+      setQuarterlyReviewChild(null);
+      return;
+    }
+    let cancelled = false;
+    getChildPersonalization(derivedActiveChildId).then(record => {
+      if (!cancelled && record.completed && isReviewDue(record.lastReviewedAt)) {
+        setQuarterlyReviewChild(activeChild);
+      } else if (!cancelled) {
+        setQuarterlyReviewChild(null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [derivedActiveChildId]);
+
+  const handleQuarterlyEverythingCorrect = async () => {
+    if (quarterlyReviewChild?.id) {
+      await markPersonalizationReviewed(quarterlyReviewChild.id);
+    }
+    setQuarterlyReviewDismissed(true);
+  };
+
+  const handleQuarterlyReview = () => {
+    setPersonalizationInitialChildId(quarterlyReviewChild?.id);
+    setShowPersonalizationScreen(true);
+    setQuarterlyReviewDismissed(true);
+  };
+
+  const handleQuarterlyRemindLater = () => {
+    setQuarterlyReviewDismissed(true);
+  };
+
+  // The in-feed card must use the exact same child as the current advice
+  // session — never an independently-chosen one.
+  const personalizationFeedChild = activeChild;
+  const personalizationFeedChildName = personalizationFeedChild
+    ? getChildDisplayName(personalizationFeedChild)
+    : null;
+  const personalizationFeedQuickOptions = personalizationFeedChild
+    ? FAVORITES_BY_AGE[getChildAgeYears(personalizationFeedChild)].slice(0, 4)
+    : [];
+
+  const openPersonalizationFromFeed = () => {
+    setPersonalizationInitialChildId(personalizationFeedChild?.id);
+    setShowPersonalizationScreen(true);
+  };
 
   // --- Animation Setup ---
   // 1. Use a ref to hold the animated value. 0 = blurred, 1 = focused.
@@ -1717,8 +1831,6 @@ Try asking about one of these topics!`;
   }
 
   const getPersonalizedTips = async (queryOverride?: string) => {
-    console.log('getPersonalizedTips called, current isAssistantLoading:', isAssistantLoading);
-
     const query = (queryOverride ?? searchText)?.trim();
     if (!query) {
       return Alert.alert(
@@ -1836,6 +1948,22 @@ Try asking about one of these topics!`;
     }
     const prompt = promptLines.join('\n');
 
+    // Personalization survey context (see PersonalizationScreen): only sent
+    // when exactly one child is unambiguously in play — with multiple
+    // children mentioned, guessing which profile to use would be worse than
+    // sending none. The backend re-verifies ownership regardless.
+    const resolvedChildForPersonalization =
+      mentioned.length === 1 ? mentioned[0] : userChildren.length === 1 ? userChildren[0] : null;
+    const personalizationChildId = resolvedChildForPersonalization?.id;
+
+    // This request just became the authoritative "active" session — the
+    // in-feed card, quarterly review, and personalization navigation all
+    // key off this from here on, not off array position. When the query
+    // doesn't unambiguously resolve a child (multiple children, none
+    // matched), explicitly clear it rather than leaving a stale prior
+    // child active for a session that isn't about them.
+    setActiveChildId(personalizationChildId ?? null);
+
     console.log('Setting isAssistantLoading=true before starting WebSocket');
     setIsAssistantLoading(true);
     setTips([]);
@@ -1871,14 +1999,14 @@ Try asking about one of these topics!`;
         openedAt = Date.now();
         console.log('[RN] WS OPEN');
         // First message must be {type:'start', ...}
-        ws.send(
-          JSON.stringify({
-            type: 'start',
-            prompt,
-            contentPreferences,
-            generateMode: 'hybrid', // same behavior as REST
-          }),
-        );
+        const startPayload = {
+          type: 'start',
+          prompt,
+          contentPreferences,
+          generateMode: 'hybrid', // same behavior as REST
+          childId: personalizationChildId,
+        };
+        ws.send(JSON.stringify(startPayload));
       };
 
       ws.onmessage = evt => {
@@ -1889,8 +2017,6 @@ Try asking about one of these topics!`;
         } catch {
           return;
         }
-
-        // optional: console.log('WS', msg);
 
         switch (msg.type) {
           case 'start':
@@ -2525,6 +2651,21 @@ Try asking about one of these topics!`;
             </CopilotStep>
           </View>
 
+          {quarterlyReviewChild && !quarterlyReviewDismissed && (
+            <View
+              style={{
+                paddingHorizontal: Platform.select({ios: 20, android: 16, default: 16}),
+                marginTop: 10,
+              }}>
+              <QuarterlyReviewCard
+                childName={getChildDisplayName(quarterlyReviewChild)}
+                onEverythingCorrect={handleQuarterlyEverythingCorrect}
+                onReview={handleQuarterlyReview}
+                onRemindLater={handleQuarterlyRemindLater}
+              />
+            </View>
+          )}
+
         {Platform.OS === 'ios' ? (
           // ── iOS: original layout, keyboard slides companion card up ──
           <View style={{flex: 1}}>
@@ -2645,7 +2786,23 @@ Try asking about one of these topics!`;
             fn();
           }
         }}
+        personalizationChildId={personalizationFeedChild?.id}
+        personalizationChildName={personalizationFeedChildName ?? undefined}
+        personalizationQuickOptions={personalizationFeedQuickOptions}
+        onOpenPersonalization={openPersonalizationFromFeed}
       />
+      {showPersonalizationScreen && (
+        <PersonalizationScreen
+          visible={showPersonalizationScreen}
+          initialChildId={personalizationInitialChildId}
+          onClose={() => {
+            setShowPersonalizationScreen(false);
+            markFirstLoginSurveyHandled(userKey);
+          }}
+          onSaved={() => markFirstLoginSurveyHandled(userKey)}
+          onSkipped={() => markFirstLoginSurveyHandled(userKey)}
+        />
+      )}
       <MapViewModal
         visible={showMapView}
         onClose={() => setShowMapView(false)}
@@ -2721,6 +2878,9 @@ Try asking about one of these topics!`;
                   key={`${c.id || c.nickname}-${idx}`}
                   onPress={() => {
                     selectedChildRef.current = c;
+                    // This explicit disambiguation pick is unambiguous by
+                    // definition — becomes the active child for the session.
+                    setActiveChildId(typeof c.id === 'number' ? c.id : null);
                     // Close modal and immediately continue with this selection
                     setShowChildDisambiguationModal(false);
 
@@ -2786,6 +2946,7 @@ Try asking about one of these topics!`;
                               prompt,
                               contentPreferences,
                               generateMode: 'hybrid',
+                              childId: c.id,
                             }),
                           );
                         };
