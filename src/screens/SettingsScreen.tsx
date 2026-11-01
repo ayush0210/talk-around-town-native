@@ -1059,6 +1059,21 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({navigation, route}) => {
                 <Icon name="chevron-right" size={20} color="#1F2937" />
               </Pressable>
 
+              <Pressable
+                style={styles.menuItem}
+                onPress={() => navigation.navigate('WeeklyReflection')}>
+                <View style={styles.itemLeft}>
+                  <Icon
+                    name="auto-awesome"
+                    size={22}
+                    color="#6366F1"
+                    style={styles.menuIcon}
+                  />
+                  <Text style={styles.menuText}>Weekly Reflection</Text>
+                </View>
+                <Icon name="chevron-right" size={20} color="#1F2937" />
+              </Pressable>
+
             </View>
 
             {/* Personalization Section */}

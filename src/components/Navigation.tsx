@@ -27,6 +27,7 @@ import {Location, LocationDetail} from '../types';
 import AboutScreen from '../screens/AboutScreen';
 import ChangePasswordScreen from '../screens/ChangePasswordScreen';
 import ReminderSettingsScreen from '../screens/ReminderSettingsScreen';
+import WeeklyReflectionScreen from '../screens/WeeklyReflectionScreen';
 import Tips from '../screens/TipsScreen';
 import ContentSelectionScreen from '../ContentSelectionScreen';
 import CustomTabBar from './CustomTabBar';
@@ -48,6 +49,7 @@ export type RootStackParamList = {
   ChangePassword: undefined;
   Dashboard: undefined;
   ReminderSettings: undefined;
+  WeeklyReflection: undefined;
   ContentSelection: undefined;
   Tips: {
     notificationData?: {
@@ -243,6 +245,11 @@ const RootNavigator = () => {
         <RootStack.Screen
           name="ReminderSettings"
           component={ReminderSettingsScreen}
+          options={{headerShown: false}}
+        />
+        <RootStack.Screen
+          name="WeeklyReflection"
+          component={WeeklyReflectionScreen}
           options={{headerShown: false}}
         />
         {/* Tips screen is now defined here as a stack screen, not a tab */}

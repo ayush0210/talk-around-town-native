@@ -63,7 +63,9 @@ interface TipsModalProps {
   // suppress the card entirely (e.g. no child to personalize for yet).
   // `personalizationChildId` must be the SAME active child this tips session
   // is for — it's what session/dismissal state below is keyed on, so one
-  // child's dismissal never suppresses another child's card.
+  // child's dismissal never suppresses another child's card. Also reused as
+  // the childId sent with every like/dislike interaction (see setReaction) —
+  // same active-child value, not a second concept.
   personalizationChildId?: number;
   personalizationChildName?: string;
   personalizationQuickOptions?: string[];
@@ -268,6 +270,7 @@ const TipsModal: React.FC<TipsModalProps> = ({
   const postInteraction = async (
     tip: Tip,
     interactionType: 'like' | 'dislike',
+    childId?: number,
   ) => {
     const res = await fetchWithAuth(
       `${BASE_URL}/api/personalization/interactions`,
@@ -280,6 +283,7 @@ const TipsModal: React.FC<TipsModalProps> = ({
         body: JSON.stringify({
           tipId: tip.id,
           interactionType,
+          childId,
           tipPayload:
             typeof tip.id !== 'number' ||
             String(tip.id).startsWith('generated_') ||
@@ -300,13 +304,18 @@ const TipsModal: React.FC<TipsModalProps> = ({
     }
   };
 
-  const queueAIInteraction = async (tip: Tip, reaction: 'like' | 'dislike') => {
+  const queueAIInteraction = async (
+    tip: Tip,
+    reaction: 'like' | 'dislike',
+    childId?: number,
+  ) => {
     const key = tipKey(tip);
     const queued = (await loadFromCache('aiReactionsQueue')) ?? [];
     const entry = {
       key,
       reaction,
       tipId: tip.id,
+      childId,
       tipPayload: {
         title: tip.title,
         body: tip.body,
@@ -347,9 +356,9 @@ const TipsModal: React.FC<TipsModalProps> = ({
       }
 
       try {
-        await postInteraction(tip, reaction);
+        await postInteraction(tip, reaction, personalizationChildId);
       } catch {
-        await queueAIInteraction(tip, reaction);
+        await queueAIInteraction(tip, reaction, personalizationChildId);
       }
 
       // Sync community like/unlike for DB tips (non-generated, integer id)

@@ -53,6 +53,18 @@ const DAYS_OF_WEEK = [
   'Saturday',
 ];
 
+// Sentinel id so the existing day/time picker handlers (which key off
+// currentEditingReminder.id) can tell "editing the weekly reflection
+// reminder" apart from "editing a specificReminders[] entry" without a
+// second picker implementation. Reuses the ReminderTime shape purely for
+// that — activities/tipTitle/tipBody are never set on this one.
+const WEEKLY_REFLECTION_REMINDER_ID = 'weekly-reflection';
+// Notification id reserved for the weekly reflection reminder. MUST stay
+// outside the 1000-2999 range scheduleNotifications() cancels every run for
+// general/specific reminders, or this would get silently wiped whenever the
+// user edits an unrelated reminder.
+const WEEKLY_REFLECTION_NOTIFICATION_ID = '4000';
+
 const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
   navigation,
 }) => {
@@ -60,6 +72,17 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
   const [specificReminders, setSpecificReminders] = useState<ReminderTime[]>(
     [],
   );
+  // Off by default — opt-in, like every other reminder here. Sunday 6pm
+  // matches the Weekly Reflection concept's original proposed time.
+  const [weeklyReflectionReminder, setWeeklyReflectionReminder] =
+    useState<ReminderTime>({
+      id: WEEKLY_REFLECTION_REMINDER_ID,
+      day: 'Sunday',
+      hour: 18,
+      minute: 0,
+      enabled: false,
+      activities: [],
+    });
   const [showTimePicker, setShowTimePicker] = useState(false);
   const [currentEditingReminder, setCurrentEditingReminder] =
     useState<ReminderTime | null>(null);
@@ -93,6 +116,7 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
     console.log('Data changed, saving settings:', {
       generalRemindersEnabled,
       specificReminders: specificReminders.length,
+      weeklyReflectionReminder,
     });
 
     const saveSettings = async () => {
@@ -105,6 +129,10 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
           'specificReminders',
           JSON.stringify(specificReminders),
         );
+        await AsyncStorage.setItem(
+          'weeklyReflectionReminder',
+          JSON.stringify(weeklyReflectionReminder),
+        );
 
         // Schedule notifications based on saved settings
         scheduleNotifications();
@@ -114,7 +142,7 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
     };
 
     saveSettings();
-  }, [generalRemindersEnabled, specificReminders]);
+  }, [generalRemindersEnabled, specificReminders, weeklyReflectionReminder]);
 
   // useEffect(() => {
   //   // Request alarm permissions when the component mounts
@@ -217,6 +245,9 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
         'generalRemindersEnabled',
       );
       const specificSetting = await AsyncStorage.getItem('specificReminders');
+      const weeklyReflectionSetting = await AsyncStorage.getItem(
+        'weeklyReflectionReminder',
+      );
 
       console.log('Loaded from storage - General:', generalSetting);
       console.log('Loaded from storage - Specific:', specificSetting);
@@ -234,6 +265,10 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
         } else {
           console.error('Loaded reminders is not an array:', parsedReminders);
         }
+      }
+
+      if (weeklyReflectionSetting !== null) {
+        setWeeklyReflectionReminder(JSON.parse(weeklyReflectionSetting));
       }
     } catch (error) {
       console.error('Error loading reminder settings:', error);
@@ -359,6 +394,58 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
         );
       }
     });
+
+    // Weekly Reflection reminder — separate id (outside 1000-2999) so the
+    // cancel loop above never touches it. Text is deliberately generic and
+    // never includes a child's name — lock-screen notification text must
+    // not reveal which child or what they're working on (see
+    // docs/weekly-reflection.md scope notes); the per-child detail only
+    // appears once the caregiver opens the app.
+    PushNotification.cancelLocalNotification(WEEKLY_REFLECTION_NOTIFICATION_ID);
+    if (weeklyReflectionReminder.enabled) {
+      const dayIndex = DAYS_OF_WEEK.indexOf(weeklyReflectionReminder.day);
+      const now = new Date();
+      const nextDate = new Date();
+      const currentDay = now.getDay();
+
+      let daysUntil = (dayIndex - currentDay + 7) % 7;
+      if (daysUntil === 0) {
+        const currentHour = now.getHours();
+        const currentMinute = now.getMinutes();
+        if (
+          currentHour > weeklyReflectionReminder.hour ||
+          (currentHour === weeklyReflectionReminder.hour &&
+            currentMinute >= weeklyReflectionReminder.minute)
+        ) {
+          daysUntil = 7;
+        }
+      }
+
+      nextDate.setDate(now.getDate() + daysUntil);
+      nextDate.setHours(
+        weeklyReflectionReminder.hour,
+        weeklyReflectionReminder.minute,
+        0,
+        0,
+      );
+
+      PushNotification.localNotificationSchedule({
+        id: WEEKLY_REFLECTION_NOTIFICATION_ID,
+        channelId: 'app-reminders',
+        title: 'ENACT',
+        message: "You liked a few ideas this week — see what stood out.",
+        date: nextDate,
+        allowWhileIdle: true,
+        repeatType: 'week',
+        userInfo: {
+          type: 'weekly_reflection',
+        },
+      });
+
+      console.log(
+        `Scheduled weekly reflection reminder for ${weeklyReflectionReminder.day} at ${weeklyReflectionReminder.hour}:${weeklyReflectionReminder.minute}`,
+      );
+    }
   };
   const addNewReminder = () => {
     const newReminder: ReminderTime = {
@@ -417,17 +504,25 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
         setShowTimePicker(false);
       }
       if (event.type === 'set' && selectedDate && currentEditingReminder) {
-        const updatedReminders = specificReminders.map(reminder => {
-          if (reminder.id === currentEditingReminder.id) {
-            return {
-              ...reminder,
-              hour: selectedDate.getHours(),
-              minute: selectedDate.getMinutes(),
-            };
-          }
-          return reminder;
-        });
-        setSpecificReminders(updatedReminders);
+        if (currentEditingReminder.id === WEEKLY_REFLECTION_REMINDER_ID) {
+          setWeeklyReflectionReminder(prev => ({
+            ...prev,
+            hour: selectedDate.getHours(),
+            minute: selectedDate.getMinutes(),
+          }));
+        } else {
+          const updatedReminders = specificReminders.map(reminder => {
+            if (reminder.id === currentEditingReminder.id) {
+              return {
+                ...reminder,
+                hour: selectedDate.getHours(),
+                minute: selectedDate.getMinutes(),
+              };
+            }
+            return reminder;
+          });
+          setSpecificReminders(updatedReminders);
+        }
       }
     } else {
       // iOS: just store the selected date; don't close until user taps Done
@@ -439,17 +534,25 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
 
   const confirmTimeSelection = () => {
     if (tempSelectedDate && currentEditingReminder) {
-      const updatedReminders = specificReminders.map(reminder => {
-        if (reminder.id === currentEditingReminder.id) {
-          return {
-            ...reminder,
-            hour: tempSelectedDate.getHours(),
-            minute: tempSelectedDate.getMinutes(),
-          };
-        }
-        return reminder;
-      });
-      setSpecificReminders(updatedReminders);
+      if (currentEditingReminder.id === WEEKLY_REFLECTION_REMINDER_ID) {
+        setWeeklyReflectionReminder(prev => ({
+          ...prev,
+          hour: tempSelectedDate.getHours(),
+          minute: tempSelectedDate.getMinutes(),
+        }));
+      } else {
+        const updatedReminders = specificReminders.map(reminder => {
+          if (reminder.id === currentEditingReminder.id) {
+            return {
+              ...reminder,
+              hour: tempSelectedDate.getHours(),
+              minute: tempSelectedDate.getMinutes(),
+            };
+          }
+          return reminder;
+        });
+        setSpecificReminders(updatedReminders);
+      }
     }
     setShowTimePicker(false);
     setTempSelectedDate(null);
@@ -462,16 +565,42 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
 
   const selectDay = (day: string) => {
     if (currentEditingReminder) {
-      const updatedReminders = specificReminders.map(reminder => {
-        if (reminder.id === currentEditingReminder.id) {
-          return {...reminder, day};
-        }
-        return reminder;
-      });
-
-      setSpecificReminders(updatedReminders);
+      if (currentEditingReminder.id === WEEKLY_REFLECTION_REMINDER_ID) {
+        setWeeklyReflectionReminder(prev => ({...prev, day}));
+      } else {
+        const updatedReminders = specificReminders.map(reminder => {
+          if (reminder.id === currentEditingReminder.id) {
+            return {...reminder, day};
+          }
+          return reminder;
+        });
+        setSpecificReminders(updatedReminders);
+      }
       setShowDayPicker(false);
     }
+  };
+
+  const toggleWeeklyReflectionEnabled = () => {
+    setWeeklyReflectionReminder(prev => ({...prev, enabled: !prev.enabled}));
+  };
+
+  const editWeeklyReflectionTime = () => {
+    setCurrentEditingReminder(weeklyReflectionReminder);
+    setTempSelectedDate(
+      new Date(
+        new Date().getFullYear(),
+        0,
+        1,
+        weeklyReflectionReminder.hour,
+        weeklyReflectionReminder.minute,
+      ),
+    );
+    setShowTimePicker(true);
+  };
+
+  const editWeeklyReflectionDay = () => {
+    setCurrentEditingReminder(weeklyReflectionReminder);
+    setShowDayPicker(true);
   };
 
   // Called when the user taps "Done" in the activities picker for a reminder.
@@ -591,6 +720,63 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
 
             <Text style={styles.helperText}>
               When enabled, you'll receive a daily reminder to open the app.
+            </Text>
+          </View>
+
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>Weekly Reflection</Text>
+
+            <View style={styles.switchRow}>
+              <View style={styles.switchTextContainer}>
+                <Ionicons
+                  name="sparkles-outline"
+                  size={22}
+                  color="#6366F1"
+                  style={styles.menuIcon}
+                />
+                <Text style={styles.menuText}>
+                  Remind me to check my weekly reflection
+                </Text>
+              </View>
+              <Switch
+                trackColor={{false: '#767577', true: '#6366F1'}}
+                thumbColor={weeklyReflectionReminder.enabled ? '#fff' : '#f4f3f4'}
+                ios_backgroundColor="#3e3e3e"
+                onValueChange={toggleWeeklyReflectionEnabled}
+                value={weeklyReflectionReminder.enabled}
+              />
+            </View>
+
+            {weeklyReflectionReminder.enabled && (
+              <View style={styles.reminderRow}>
+                <TouchableOpacity
+                  style={styles.dayButton}
+                  onPress={editWeeklyReflectionDay}>
+                  <Text style={styles.dayButtonText}>
+                    {weeklyReflectionReminder.day}
+                  </Text>
+                  <Icon name="arrow-drop-down" size={20} color="#4A90E2" />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.timeButton}
+                  onPress={editWeeklyReflectionTime}>
+                  <Text style={styles.timeButtonText}>
+                    {formatTime(
+                      weeklyReflectionReminder.hour,
+                      weeklyReflectionReminder.minute,
+                    )}
+                  </Text>
+                  <Icon name="access-time" size={20} color="#4A90E2" />
+                </TouchableOpacity>
+              </View>
+            )}
+
+            <Text style={styles.helperText}>
+              A weekly look at what you liked this week, grouped by subject,
+              plus one new idea to try. Change the day/time above, or turn
+              this off any time — it never shows your child's name on your
+              lock screen.
             </Text>
           </View>
 

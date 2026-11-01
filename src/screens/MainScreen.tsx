@@ -1288,6 +1288,7 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
             body: JSON.stringify({
               tipId: item.tipId || `generated_${item.key}`, // fallback
               interactionType: item.reaction,
+              childId: item.childId,
               tipPayload: item.tipPayload,
             }),
           },
