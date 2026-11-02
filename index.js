@@ -86,6 +86,49 @@ const navigateToNotification = (title, message, data) => {
   }, 800);
 };
 
+// Same retry-for-cold-start shape as navigateToNotification above, but for
+// the local "Weekly Reflection" reminder (scheduled in
+// ReminderSettingsScreen.tsx with userInfo: {type: 'weekly_reflection'}).
+// Local notifications (unlike the FCM ones above) all arrive through
+// PushNotification.configure's single onNotification callback below — both
+// on tap while running and, via popInitialNotification, on cold launch —
+// so navigationRef.current may not be mounted yet the first time this runs.
+const navigateToWeeklyReflection = () => {
+  const maxAttempts = 5;
+  let attempts = 0;
+
+  const attemptNavigation = () => {
+    attempts++;
+    DLogger.log('WEEKLY_REFLECTION_NAV_TRY', {attempt: attempts, maxAttempts, hasRef: !!navigationRef.current});
+
+    if (!navigationRef.current) {
+      return false;
+    }
+
+    try {
+      navigationRef.current.navigate('WeeklyReflection');
+      DLogger.log('WEEKLY_REFLECTION_NAV_SUCCESS', {attempt: attempts}, true);
+      return true;
+    } catch (error) {
+      DLogger.log('WEEKLY_REFLECTION_NAV_ERROR', {attempt: attempts, error: String(error?.message ?? error)}, true);
+      return false;
+    }
+  };
+
+  if (attemptNavigation()) {
+    return;
+  }
+
+  const retryInterval = setInterval(() => {
+    if (attempts >= maxAttempts || attemptNavigation()) {
+      clearInterval(retryInterval);
+      if (attempts >= maxAttempts) {
+        DLogger.log('WEEKLY_REFLECTION_NAV_EXHAUSTED', {maxAttempts}, true);
+      }
+    }
+  }, 800);
+};
+
 // Enable comprehensive notification logging
 const enableNotificationLogging = () => {
   messaging().onTokenRefresh(token => {
@@ -456,8 +499,15 @@ PushNotification.configure({
   },
 
   onNotification: function (notification) {
-    // Navigation on tap is handled by messaging().onNotificationOpenedApp()
-    // and messaging().getInitialNotification() to avoid double navigation.
+    // Local notifications (scheduled via PushNotification.localNotificationSchedule,
+    // e.g. ReminderSettingsScreen's reminders) all arrive here — both on tap
+    // and, via popInitialNotification below, on cold launch. FCM remote
+    // notifications are handled separately by messaging().onNotificationOpenedApp()
+    // and messaging().getInitialNotification() above, to avoid double navigation.
+    if (notification?.userInfo?.type === 'weekly_reflection') {
+      DLogger.log('WEEKLY_REFLECTION_NOTIFICATION_TAPPED', {}, true);
+      navigateToWeeklyReflection();
+    }
     notification.finish && notification.finish();
   },
 
