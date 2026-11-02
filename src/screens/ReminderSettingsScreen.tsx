@@ -1032,6 +1032,8 @@ const styles = StyleSheet.create({
   switchTextContainer: {
     flexDirection: 'row',
     alignItems: 'center',
+    flex: 1,
+    marginRight: 10,
   },
   menuIcon: {
     marginRight: Platform.select({ios: 16, android: 12, default: 12}),
@@ -1039,6 +1041,7 @@ const styles = StyleSheet.create({
   menuText: {
     fontSize: Platform.select({ios: 16, android: 14, default: 14}),
     color: '#333',
+    flexShrink: 1,
   },
   helperText: {
     fontSize: Platform.select({ios: 14, android: 12, default: 12}),
