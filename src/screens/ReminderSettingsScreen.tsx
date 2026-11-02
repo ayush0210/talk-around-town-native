@@ -261,7 +261,17 @@ const ReminderSettingsScreen: React.FC<ReminderSettingsScreenProps> = ({
         console.log('Parsed reminders:', parsedReminders);
         // Make sure we're setting a valid array
         if (Array.isArray(parsedReminders)) {
-          setSpecificReminders(parsedReminders);
+          // Normalize legacy stored reminders (from before the activities
+          // feature existed) so `activities` is always an array — the
+          // render below does reminder.activities.length unconditionally,
+          // and specificReminders has been persisted far longer than that
+          // field has existed.
+          setSpecificReminders(
+            parsedReminders.map((r: ReminderTime) => ({
+              ...r,
+              activities: Array.isArray(r.activities) ? r.activities : [],
+            })),
+          );
         } else {
           console.error('Loaded reminders is not an array:', parsedReminders);
         }
