@@ -65,12 +65,6 @@ const SavedPreferencesSummary: React.FC<SavedPreferencesSummaryProps> = ({
         <Text style={styles.rowLabel}>Skills in progress</Text>
         <Text style={styles.rowValue}>{formatAnswer(answers.skills, answers.skillsOther)}</Text>
       </View>
-      <View style={styles.row}>
-        <Text style={styles.rowLabel}>Support needs</Text>
-        <Text style={styles.rowValue}>
-          {formatAnswer(answers.supportNeeds, answers.supportNeedsOther)}
-        </Text>
-      </View>
 
       <TouchableOpacity
         style={styles.editButton}

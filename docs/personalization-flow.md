@@ -9,12 +9,17 @@ This describes what actually happens **today**, live, when a parent asks ENACT f
 > Settings). It's superseded, present in the codebase but unused.
 >
 > The current, working survey is `PersonalizationScreen.tsx` (the per-**child**
-> accordion: favorites / skills-in-progress / support needs), reachable from
+> accordion: favorites / skills-in-progress), reachable from
 > Settings, the first-login flow, the in-feed card, and the quarterly review.
 > Its answers ARE stored server-side (`talk-around-town-backend`'s
 > `child_personalization_profiles` table) and DO reach the model — see
 > "Child personalization (new)" below for exactly how. See that backend
 > repo's `docs/child-personalization.md` for the full architecture.
+>
+> **IRB update:** a third question, "Support needs" (developmental delays/
+> disabilities), was removed from this survey — it is medical information
+> this study is not approved to collect. It is no longer rendered, saved,
+> transmitted, or used for personalization anywhere in the app.
 
 ## The short answer: where is personalization actually happening?
 
@@ -93,7 +98,7 @@ supplied id) — an unowned or missing id is simply treated as "no
 personalization context," not an error. When valid, it flows into:
 
 - `generateTipsStreamNDJSON` — injects the child's approved favorites/
-  skills/support-needs as a clearly-delimited `CHILD_PROFILE` data block in
+  skills as a clearly-delimited `CHILD_PROFILE` data block in
   the prompt (never as instructions — see the backend doc's "Prompt-injection
   boundary").
 - `buildGeneratedTipScoringContext` / `scoreSingleGeneratedTip` /

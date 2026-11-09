@@ -61,7 +61,7 @@ describe('PersonalizationFeedCard', () => {
       .map(n => n.props.children)
       .flat();
     expect(texts).toContain(
-      'Your optional answers help ENACT suggest tips that better match your child’s interests, current skills, and support needs. You can skip any question and update your answers later.',
+      'Your optional answers help ENACT suggest tips that better match your child’s interests and current skills. You can skip any question and update your answers later.',
     );
   });
 

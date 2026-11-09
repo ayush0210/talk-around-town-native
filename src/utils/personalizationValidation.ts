@@ -12,7 +12,7 @@
 export const CUSTOM_ANSWER_MAX_LENGTH = 100;
 
 export const NEUTRAL_VALIDATION_MESSAGE =
-  'Please enter information related to your child’s interests, learning goals, or support needs.';
+  'Please enter information related to your child’s interests or learning goals.';
 
 // Small, deliberately conservative keyword list for obviously inappropriate
 // input (profanity, sexual content involving minors, violent instructions,

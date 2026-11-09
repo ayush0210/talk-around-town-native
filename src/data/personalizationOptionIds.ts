@@ -23,9 +23,7 @@
 // of using one flat label -> id map.
 import {SupportedChildAge} from './personalizationOptionsByAge';
 
-export type PersonalizationOptionCategory = 'favorite' | 'skill' | 'support';
-
-export const PREFER_NOT_TO_ANSWER_ID = 'support-prefer-not-to-answer';
+export type PersonalizationOptionCategory = 'favorite' | 'skill';
 
 interface AgeBandEntry {
   id: string;
@@ -120,24 +118,9 @@ const SKILL_ENTRIES: AgeBandEntry[] = [
   {id: 'skill-resolving-peer-conflicts', label: 'Resolving peer conflicts', minAge: 5, maxAge: 5},
 ];
 
-// Not age-scoped.
-const SUPPORT_NEED_ENTRIES: {id: string; label: string}[] = [
-  {id: 'support-aac-device', label: 'Uses an AAC device'},
-  {id: 'support-speech-language', label: 'Speech or language support'},
-  {id: 'support-hearing-impairment', label: 'Hearing impairment'},
-  {id: 'support-visual-impairment', label: 'Visual impairment'},
-  {id: 'support-physical-motor-impairment', label: 'Physical or motor impairment'},
-  {id: 'support-sensory-needs', label: 'Sensory support needs'},
-  {id: 'support-cognitive-learning-delay', label: 'Cognitive or learning delay'},
-  {id: 'support-autism-related', label: 'Autism-related support'},
-  {id: 'support-other', label: 'Other support need'},
-  {id: PREFER_NOT_TO_ANSWER_ID, label: 'Prefer not to answer'},
-];
-
 const ID_TO_LABEL = new Map<string, string>([
   ...FAVORITE_ENTRIES.map(e => [e.id, e.label] as const),
   ...SKILL_ENTRIES.map(e => [e.id, e.label] as const),
-  ...SUPPORT_NEED_ENTRIES.map(e => [e.id, e.label] as const),
 ]);
 
 const findByLabelAndAge = (entries: AgeBandEntry[], label: string, age: SupportedChildAge) =>
@@ -149,19 +132,10 @@ export const favoriteIdForLabel = (label: string, age: SupportedChildAge): strin
 export const skillIdForLabel = (label: string, age: SupportedChildAge): string | null =>
   findByLabelAndAge(SKILL_ENTRIES, label, age)?.id ?? null;
 
-export const supportNeedIdForLabel = (label: string): string | null =>
-  SUPPORT_NEED_ENTRIES.find(e => e.label === label)?.id ?? null;
-
 export const labelForOptionId = (id: string): string | null => ID_TO_LABEL.get(id) ?? null;
 
 // For the drift-detection test: every entry this file defines, flattened.
 export const ALL_OPTION_ID_ENTRIES = [
   ...FAVORITE_ENTRIES.map(e => ({...e, category: 'favorite' as const})),
   ...SKILL_ENTRIES.map(e => ({...e, category: 'skill' as const})),
-  ...SUPPORT_NEED_ENTRIES.map(e => ({
-    ...e,
-    minAge: 0 as SupportedChildAge,
-    maxAge: 5 as SupportedChildAge,
-    category: 'support' as const,
-  })),
 ];

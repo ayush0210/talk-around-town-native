@@ -12,11 +12,9 @@ export interface PersonalizationAnswers {
   favoritesOther: string;
   skills: string[];
   skillsOther: string;
-  supportNeeds: string[];
-  supportNeedsOther: string;
 }
 
-export type PersonalizationSectionKey = 'favorites' | 'skills' | 'supportNeeds';
+export type PersonalizationSectionKey = 'favorites' | 'skills';
 
 export interface ChildPersonalization {
   childId: number;
@@ -34,8 +32,6 @@ export const EMPTY_PERSONALIZATION_ANSWERS: PersonalizationAnswers = {
   favoritesOther: '',
   skills: [],
   skillsOther: '',
-  supportNeeds: [],
-  supportNeedsOther: '',
 };
 
 export const emptyChildPersonalization = (childId: number): ChildPersonalization => ({

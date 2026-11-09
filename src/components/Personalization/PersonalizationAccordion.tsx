@@ -12,9 +12,7 @@ import {
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import {
   FAVORITES_BY_AGE,
-  PREFER_NOT_TO_ANSWER,
   SKILLS_BY_AGE,
-  SUPPORT_NEEDS_OPTIONS,
   SupportedChildAge,
 } from '../../data/personalizationOptionsByAge';
 import {PersonalizationAnswers, PersonalizationSectionKey} from '../../types/personalization';
@@ -33,7 +31,7 @@ interface SectionConfig {
   question: string;
   helper: string;
   chips: string[];
-  otherField: 'favoritesOther' | 'skillsOther' | 'supportNeedsOther';
+  otherField: 'favoritesOther' | 'skillsOther';
 }
 
 interface PersonalizationAccordionProps {
@@ -102,14 +100,6 @@ const PersonalizationAccordion: React.FC<PersonalizationAccordionProps> = ({
         chips: SKILLS_BY_AGE[childAge],
         otherField: 'skillsOther',
       },
-      {
-        key: 'supportNeeds',
-        eyebrow: 'SUPPORT NEEDS',
-        question: `Does ${childName} have developmental delays, disabilities, or other support needs that may affect how they learn?`,
-        helper: 'Sharing this is optional. Select any that would help us adapt activity suggestions.',
-        chips: SUPPORT_NEEDS_OPTIONS,
-        otherField: 'supportNeedsOther',
-      },
     ],
     [childName, childAge],
   );
@@ -126,30 +116,9 @@ const PersonalizationAccordion: React.FC<PersonalizationAccordionProps> = ({
 
   const toggleChip = (section: SectionConfig, value: string) => {
     const current = answers[section.key];
-    let next: string[];
-
-    if (section.key === 'supportNeeds') {
-      if (value === PREFER_NOT_TO_ANSWER) {
-        // Selecting "Prefer not to answer" clears every other support-need
-        // selection (and its custom text) since they'd conflict.
-        const turningOn = !current.includes(PREFER_NOT_TO_ANSWER);
-        next = turningOn ? [PREFER_NOT_TO_ANSWER] : [];
-        if (turningOn) {
-          onChange({...answers, supportNeeds: next, supportNeedsOther: ''});
-          return;
-        }
-      } else {
-        // Selecting any other option clears "Prefer not to answer" first.
-        const withoutPreferNot = current.filter(v => v !== PREFER_NOT_TO_ANSWER);
-        next = withoutPreferNot.includes(value)
-          ? withoutPreferNot.filter(v => v !== value)
-          : [...withoutPreferNot, value];
-      }
-    } else {
-      next = current.includes(value)
-        ? current.filter(v => v !== value)
-        : [...current, value];
-    }
+    const next = current.includes(value)
+      ? current.filter(v => v !== value)
+      : [...current, value];
 
     onChange({...answers, [section.key]: next});
   };
@@ -162,8 +131,6 @@ const PersonalizationAccordion: React.FC<PersonalizationAccordionProps> = ({
     // requirement. Blocked text is never echoed anywhere else in the UI.
     onChange({...answers, [section.otherField]: rawText.slice(0, CUSTOM_ANSWER_MAX_LENGTH)});
   };
-
-  const preferNotToAnswerActive = answers.supportNeeds.includes(PREFER_NOT_TO_ANSWER);
 
   return (
     <View>
@@ -213,24 +180,15 @@ const PersonalizationAccordion: React.FC<PersonalizationAccordionProps> = ({
                 <View style={styles.chipRow}>
                   {section.chips.map(chip => {
                     const isSelected = selected.includes(chip);
-                    const isDisabled =
-                      section.key === 'supportNeeds' &&
-                      preferNotToAnswerActive &&
-                      chip !== PREFER_NOT_TO_ANSWER;
                     return (
                       <Pressable
                         key={chip}
                         onPress={() => toggleChip(section, chip)}
-                        disabled={isDisabled}
                         hitSlop={{top: 4, bottom: 4, left: 4, right: 4}}
                         accessibilityRole="checkbox"
-                        accessibilityState={{checked: isSelected, disabled: isDisabled}}
+                        accessibilityState={{checked: isSelected}}
                         accessibilityLabel={chip}
-                        style={[
-                          styles.chip,
-                          isSelected && styles.chipSelected,
-                          isDisabled && styles.chipDisabled,
-                        ]}>
+                        style={[styles.chip, isSelected && styles.chipSelected]}>
                         {isSelected && (
                           <MaterialIcons
                             name="check"
@@ -239,12 +197,7 @@ const PersonalizationAccordion: React.FC<PersonalizationAccordionProps> = ({
                             style={styles.chipCheck}
                           />
                         )}
-                        <Text
-                          style={[
-                            styles.chipText,
-                            isSelected && styles.chipTextSelected,
-                            isDisabled && styles.chipTextDisabled,
-                          ]}>
+                        <Text style={[styles.chipText, isSelected && styles.chipTextSelected]}>
                           {chip}
                         </Text>
                       </Pressable>
@@ -252,29 +205,27 @@ const PersonalizationAccordion: React.FC<PersonalizationAccordionProps> = ({
                   })}
                 </View>
 
-                {!(section.key === 'supportNeeds' && preferNotToAnswerActive) && (
-                  <View style={styles.otherWrap}>
-                    <Text style={styles.otherLabel}>Other (optional)</Text>
-                    <TextInput
-                      style={[styles.otherInput, !!error && styles.otherInputError]}
-                      value={otherValue}
-                      onChangeText={text => handleOtherChange(section, text)}
-                      placeholder={`Anything else? (${CUSTOM_ANSWER_MAX_LENGTH} characters max)`}
-                      placeholderTextColor="#9AA0A6"
-                      maxLength={CUSTOM_ANSWER_MAX_LENGTH}
-                      multiline
-                      accessibilityLabel={`${section.eyebrow} — other, optional`}
-                    />
-                    <View style={styles.otherFooter}>
-                      {error ? (
-                        <Text style={styles.otherError}>{error}</Text>
-                      ) : (
-                        <View />
-                      )}
-                      <Text style={styles.otherCount}>{remaining} left</Text>
-                    </View>
+                <View style={styles.otherWrap}>
+                  <Text style={styles.otherLabel}>Other (optional)</Text>
+                  <TextInput
+                    style={[styles.otherInput, !!error && styles.otherInputError]}
+                    value={otherValue}
+                    onChangeText={text => handleOtherChange(section, text)}
+                    placeholder={`Anything else? (${CUSTOM_ANSWER_MAX_LENGTH} characters max)`}
+                    placeholderTextColor="#9AA0A6"
+                    maxLength={CUSTOM_ANSWER_MAX_LENGTH}
+                    multiline
+                    accessibilityLabel={`${section.eyebrow} — other, optional`}
+                  />
+                  <View style={styles.otherFooter}>
+                    {error ? (
+                      <Text style={styles.otherError}>{error}</Text>
+                    ) : (
+                      <View />
+                    )}
+                    <Text style={styles.otherCount}>{remaining} left</Text>
                   </View>
-                )}
+                </View>
               </View>
             )}
           </View>
@@ -323,11 +274,9 @@ const styles = StyleSheet.create({
     minHeight: 40,
   },
   chipSelected: {backgroundColor: '#2563EB', borderColor: '#2563EB'},
-  chipDisabled: {opacity: 0.4},
   chipCheck: {marginRight: 6},
   chipText: {fontSize: 13, fontWeight: '600', color: '#24292F'},
   chipTextSelected: {color: '#FFFFFF'},
-  chipTextDisabled: {color: '#9AA0A6'},
 
   otherWrap: {marginTop: 16},
   otherLabel: {fontSize: 12, fontWeight: '700', color: '#57606A', marginBottom: 6},

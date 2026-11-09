@@ -93,19 +93,3 @@ export const SKILLS_BY_AGE: Record<SupportedChildAge, string[]> = {
   ],
 };
 
-// Support needs are not age-specific and intentionally avoid implying a
-// diagnosis or requesting medical detail.
-export const SUPPORT_NEEDS_OPTIONS: string[] = [
-  'Uses an AAC device',
-  'Speech or language support',
-  'Hearing impairment',
-  'Visual impairment',
-  'Physical or motor impairment',
-  'Sensory support needs',
-  'Cognitive or learning delay',
-  'Autism-related support',
-  'Other support need',
-  'Prefer not to answer',
-];
-
-export const PREFER_NOT_TO_ANSWER = 'Prefer not to answer';

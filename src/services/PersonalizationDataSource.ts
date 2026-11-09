@@ -34,7 +34,6 @@ import {
 import {
   favoriteIdForLabel,
   skillIdForLabel,
-  supportNeedIdForLabel,
   labelForOptionId,
 } from '../data/personalizationOptionIds';
 const FIRST_SURVEY_HANDLED_PREFIX = '@personalization:firstSurveyHandled:';
@@ -78,10 +77,8 @@ interface ApiChildPersonalizationProfile {
   childId: number;
   favorites: string[];
   skillsInProgress: string[];
-  supportNeeds: string[];
   customFavorites: string[];
   customSkills: string[];
-  customSupportNeeds: string[];
   lastReviewedAt: string | null;
   createdAt: string | null;
   updatedAt: string | null;
@@ -99,8 +96,6 @@ function mapApiProfileToLocal(
     favoritesOther: (api.customFavorites ?? [])[0] ?? '',
     skills: idsToLabels(api.skillsInProgress ?? []),
     skillsOther: (api.customSkills ?? [])[0] ?? '',
-    supportNeeds: idsToLabels(api.supportNeeds ?? []),
-    supportNeedsOther: (api.customSupportNeeds ?? [])[0] ?? '',
   };
 
   return {
@@ -155,15 +150,9 @@ export const saveChildPersonalization = async (
   const skillsInProgress = answers.skills
     .map(label => skillIdForLabel(label, childAge))
     .filter((id): id is string => !!id);
-  const supportNeeds = answers.supportNeeds
-    .map(label => supportNeedIdForLabel(label))
-    .filter((id): id is string => !!id);
 
   const customFavorites = answers.favoritesOther.trim() ? [answers.favoritesOther.trim()] : [];
   const customSkills = answers.skillsOther.trim() ? [answers.skillsOther.trim()] : [];
-  const customSupportNeeds = answers.supportNeedsOther.trim()
-    ? [answers.supportNeedsOther.trim()]
-    : [];
 
   const token = await getAuthToken();
   if (!token) {
@@ -180,10 +169,8 @@ export const saveChildPersonalization = async (
         body: JSON.stringify({
           favorites,
           skillsInProgress,
-          supportNeeds,
           customFavorites,
           customSkills,
-          customSupportNeeds,
         }),
       },
       token,
@@ -198,7 +185,7 @@ export const saveChildPersonalization = async (
       const sectionKey = customFieldToSectionKey(body.field);
       // Neutral message only — never the server's internal reasonCode.
       throw new PersonalizationSaveError(
-        body.message || 'Please enter information related to your child’s interests, learning goals, or support needs.',
+        body.message || 'Please enter information related to your child’s interests or learning goals.',
         sectionKey,
       );
     }
@@ -215,8 +202,6 @@ function customFieldToSectionKey(field: string): PersonalizationSectionKey | nul
       return 'favorites';
     case 'customSkills':
       return 'skills';
-    case 'customSupportNeeds':
-      return 'supportNeeds';
     default:
       return null;
   }

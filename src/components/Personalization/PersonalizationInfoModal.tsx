@@ -3,7 +3,7 @@ import {Modal, Pressable, StyleSheet, Text, TouchableOpacity} from 'react-native
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 
 const INFO_TEXT =
-  'Your optional answers help ENACT suggest tips that better match your child’s interests, current skills, and support needs. You can skip any question and update your answers later.';
+  'Your optional answers help ENACT suggest tips that better match your child’s interests and current skills. You can skip any question and update your answers later.';
 
 // Info icon + small modal explanation, meant to sit beside a screen title.
 const PersonalizationInfoModal: React.FC = () => {

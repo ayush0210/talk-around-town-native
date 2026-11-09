@@ -2,16 +2,13 @@ import {describe, it, expect} from '@jest/globals';
 import {
   FAVORITES_BY_AGE,
   SKILLS_BY_AGE,
-  SUPPORT_NEEDS_OPTIONS,
   SupportedChildAge,
 } from '../personalizationOptionsByAge';
 import {
   favoriteIdForLabel,
   skillIdForLabel,
-  supportNeedIdForLabel,
   labelForOptionId,
   ALL_OPTION_ID_ENTRIES,
-  PREFER_NOT_TO_ANSWER_ID,
 } from '../personalizationOptionIds';
 
 const AGES: SupportedChildAge[] = [0, 1, 2, 3, 4, 5];
@@ -46,12 +43,6 @@ describe('personalization option id/label drift guard', () => {
     }
   });
 
-  it('resolves a canonical id for every support-need label', () => {
-    for (const label of SUPPORT_NEEDS_OPTIONS) {
-      expect(supportNeedIdForLabel(label)).not.toBeNull();
-    }
-  });
-
   it('has no duplicate ids across the whole registry', () => {
     const ids = ALL_OPTION_ID_ENTRIES.map(e => e.id);
     expect(new Set(ids).size).toBe(ids.length);
@@ -80,9 +71,5 @@ describe('personalization option id/label drift guard', () => {
     expect(laterTurns).not.toBeNull();
     expect(earlyTurns).not.toBe(laterTurns);
     expect(skillIdForLabel('Taking turns', 2)).toBeNull();
-  });
-
-  it('"Prefer not to answer" has a stable, known id', () => {
-    expect(supportNeedIdForLabel('Prefer not to answer')).toBe(PREFER_NOT_TO_ANSWER_ID);
   });
 });

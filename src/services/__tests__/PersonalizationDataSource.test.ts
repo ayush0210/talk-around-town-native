@@ -19,10 +19,8 @@ const emptyApiProfile = (childId: number) => ({
   childId,
   favorites: [],
   skillsInProgress: [],
-  supportNeeds: [],
   customFavorites: [],
   customSkills: [],
-  customSupportNeeds: [],
   lastReviewedAt: null,
   createdAt: null,
   updatedAt: null,
@@ -64,7 +62,6 @@ describe('getChildPersonalization', () => {
           ...emptyApiProfile(1),
           favorites: ['fav-dinosaurs'],
           skillsInProgress: ['skill-counting'],
-          supportNeeds: ['support-aac-device'],
           customFavorites: ['loves painting'],
           lastReviewedAt: '2026-01-01T00:00:00.000Z',
         },
@@ -74,10 +71,30 @@ describe('getChildPersonalization', () => {
     const record = await getChildPersonalization(1);
     expect(record.answers.favorites).toEqual(['Dinosaurs']);
     expect(record.answers.skills).toEqual(['Counting']);
-    expect(record.answers.supportNeeds).toEqual(['Uses an AAC device']);
     expect(record.answers.favoritesOther).toBe('loves painting');
     expect(record.completed).toBe(true);
     expect(record.lastReviewedAt).toBe('2026-01-01T00:00:00.000Z');
+  });
+
+  // IRB compliance: even if the backend (or a cached response from an older
+  // app version) still returns a legacy supportNeeds field, it must never
+  // surface in the mapped answers — PersonalizationAnswers no longer has
+  // this key at all.
+  it('ignores a legacy supportNeeds field if the backend still returns one', async () => {
+    global.fetch = jest.fn(async () =>
+      jsonResponse(200, {
+        profile: {
+          ...emptyApiProfile(1),
+          favorites: ['fav-dinosaurs'],
+          supportNeeds: ['support-aac-device'],
+          lastReviewedAt: '2026-01-01T00:00:00.000Z',
+        },
+      }),
+    ) as any;
+
+    const record = await getChildPersonalization(1);
+    expect(record.answers).not.toHaveProperty('supportNeeds');
+    expect(record.answers).not.toHaveProperty('supportNeedsOther');
   });
 
   it('sends the bearer token from stored session info', async () => {
@@ -122,7 +139,7 @@ describe('saveChildPersonalization', () => {
 
     await saveChildPersonalization(
       1,
-      {favorites: ['Dinosaurs'], favoritesOther: '', skills: [], skillsOther: '', supportNeeds: [], supportNeedsOther: ''},
+      {favorites: ['Dinosaurs'], favoritesOther: '', skills: [], skillsOther: ''},
       4,
     );
 
@@ -138,12 +155,31 @@ describe('saveChildPersonalization', () => {
 
     await saveChildPersonalization(
       1,
-      {favorites: [], favoritesOther: '  loves painting  ', skills: [], skillsOther: '', supportNeeds: [], supportNeedsOther: ''},
+      {favorites: [], favoritesOther: '  loves painting  ', skills: [], skillsOther: ''},
       4,
     );
 
     expect(capturedBody.customFavorites).toEqual(['loves painting']);
     expect(capturedBody.customSkills).toEqual([]);
+  });
+
+  // IRB compliance: the save payload must never include a Support needs
+  // field or its custom-text counterpart, for any caller.
+  it('never sends supportNeeds/customSupportNeeds in the save payload', async () => {
+    let capturedBody: any = null;
+    global.fetch = jest.fn(async (url: string, options: any) => {
+      capturedBody = JSON.parse(options.body);
+      return jsonResponse(200, {profile: emptyApiProfile(1)});
+    }) as any;
+
+    await saveChildPersonalization(
+      1,
+      {favorites: ['Dinosaurs'], favoritesOther: '', skills: ['Counting'], skillsOther: ''},
+      4,
+    );
+
+    expect(capturedBody).not.toHaveProperty('supportNeeds');
+    expect(capturedBody).not.toHaveProperty('customSupportNeeds');
   });
 
   it('returns the server-approved, normalized profile', async () => {
@@ -155,7 +191,7 @@ describe('saveChildPersonalization', () => {
 
     const saved = await saveChildPersonalization(
       1,
-      {favorites: ['Dinosaurs'], favoritesOther: '', skills: [], skillsOther: '', supportNeeds: [], supportNeedsOther: ''},
+      {favorites: ['Dinosaurs'], favoritesOther: '', skills: [], skillsOther: ''},
       4,
     );
     expect(saved.answers.favorites).toEqual(['Dinosaurs']);
@@ -168,14 +204,14 @@ describe('saveChildPersonalization', () => {
         success: false,
         error: 'personalization_rejected',
         field: 'customFavorites',
-        message: 'Please enter information related to your child’s interests, learning goals, or support needs.',
+        message: 'Please enter information related to your child’s interests or learning goals.',
       }),
     ) as any;
 
     await expect(
       saveChildPersonalization(
         1,
-        {favorites: [], favoritesOther: 'cocaine tips', skills: [], skillsOther: '', supportNeeds: [], supportNeedsOther: ''},
+        {favorites: [], favoritesOther: 'cocaine tips', skills: [], skillsOther: ''},
         4,
       ),
     ).rejects.toMatchObject({field: 'favorites'});
@@ -186,14 +222,14 @@ describe('saveChildPersonalization', () => {
       jsonResponse(422, {
         success: false,
         field: 'customFavorites',
-        message: 'Please enter information related to your child’s interests, learning goals, or support needs.',
+        message: 'Please enter information related to your child’s interests or learning goals.',
       }),
     ) as any;
 
     try {
       await saveChildPersonalization(
         1,
-        {favorites: [], favoritesOther: 'cocaine tips', skills: [], skillsOther: '', supportNeeds: [], supportNeedsOther: ''},
+        {favorites: [], favoritesOther: 'cocaine tips', skills: [], skillsOther: ''},
         4,
       );
       throw new Error('expected saveChildPersonalization to throw');
@@ -209,7 +245,7 @@ describe('saveChildPersonalization', () => {
     await expect(
       saveChildPersonalization(
         1,
-        {favorites: [], favoritesOther: '', skills: [], skillsOther: '', supportNeeds: [], supportNeedsOther: ''},
+        {favorites: [], favoritesOther: '', skills: [], skillsOther: ''},
         4,
       ),
     ).rejects.toBeInstanceOf(PersonalizationSaveError);
@@ -222,7 +258,7 @@ describe('saveChildPersonalization', () => {
     await expect(
       saveChildPersonalization(
         1,
-        {favorites: [], favoritesOther: '', skills: [], skillsOther: '', supportNeeds: [], supportNeedsOther: ''},
+        {favorites: [], favoritesOther: '', skills: [], skillsOther: ''},
         4,
       ),
     ).rejects.toBeInstanceOf(PersonalizationSaveError);

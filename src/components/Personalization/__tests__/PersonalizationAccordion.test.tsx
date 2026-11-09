@@ -77,26 +77,8 @@ describe('PersonalizationAccordion', () => {
   it('shows "No answer yet" for an untouched collapsed section', () => {
     const tree = renderer.create(<Harness childAge={2} />);
     const texts = findAllText(tree);
-    // Skills/support-needs sections are collapsed by default and untouched.
+    // The skills section is collapsed by default and untouched.
     expect(texts).toContain('No answer yet');
-  });
-
-  it('clears conflicting support-need selections when "Prefer not to answer" is chosen', () => {
-    const tree = renderer.create(<Harness childAge={2} />);
-    pressLabel(
-      tree,
-      'Does Leo have developmental delays, disabilities, or other support needs that may affect how they learn?',
-    );
-    pressLabel(tree, 'Speech or language support');
-    pressLabel(tree, 'Hearing impairment');
-    pressLabel(tree, 'Prefer not to answer');
-
-    const speechChip = findByAccessibilityLabel(tree, 'Speech or language support');
-    expect(speechChip.props.accessibilityState.checked).toBe(false);
-    expect(speechChip.props.accessibilityState.disabled).toBe(true);
-
-    const preferNot = findByAccessibilityLabel(tree, 'Prefer not to answer');
-    expect(preferNot.props.accessibilityState.checked).toBe(true);
   });
 
   it('shows a neutral validation message for blocked custom input', () => {
@@ -118,6 +100,16 @@ describe('PersonalizationAccordion', () => {
     const texts = findAllText(tree);
     expect(texts).not.toContain(NEUTRAL_VALIDATION_MESSAGE);
   });
+
+  // IRB compliance: the "Support needs" question (medical/disability info
+  // the study isn't approved to collect) must not be rendered at all.
+  it('does not render the Support needs question or options', () => {
+    const tree = renderer.create(<Harness childAge={2} />);
+    const texts = findAllText(tree);
+    expect(texts.join(' ')).not.toMatch(/support needs?/i);
+    expect(texts).not.toContain('Uses an AAC device');
+    expect(texts).not.toContain('Prefer not to answer');
+  });
 });
 
 // Sanity check that TextInput is actually reachable via accessibilityLabel,
@@ -132,9 +124,9 @@ describe('test harness sanity', () => {
 
 // Regression: a caregiver saved "Doing drugs" under Favorites, the backend
 // rejected it, but the caregiver saw NO feedback at all — the rejection
-// landed on the `favorites` section while a different section (e.g.
-// supportNeeds) was the one actually expanded, and the error text only
-// renders inside the currently-expanded section's body.
+// landed on the `favorites` section while a different section (e.g. skills)
+// was the one actually expanded, and the error text only renders inside the
+// currently-expanded section's body.
 const HarnessWithServerErrors: React.FC<{
   childAge: SupportedChildAge;
   serverErrors?: Partial<Record<PersonalizationSectionKey, string | null>>;
@@ -154,14 +146,11 @@ const HarnessWithServerErrors: React.FC<{
 describe('server-rejected fields are actually visible (not silently swallowed)', () => {
   it('auto-expands a collapsed section when the backend rejects that section\'s answer', () => {
     const tree = renderer.create(<HarnessWithServerErrors childAge={3} />);
-    // Collapse favorites (open by default) and open supportNeeds instead —
-    // matches the reported scenario where a different section was open.
+    // Collapse favorites (open by default) and open skills instead — matches
+    // the reported scenario where a different section was open.
     pressLabel(tree, "What are some of Leo's favorite things?");
-    pressLabel(
-      tree,
-      'Does Leo have developmental delays, disabilities, or other support needs that may affect how they learn?',
-    );
-    expect(findAllText(tree)).not.toContain('This response can’t be used for personalization. Please enter a child interest, learning goal, or support need.');
+    pressLabel(tree, 'What skills are you helping Leo learn right now?');
+    expect(findAllText(tree)).not.toContain('This response can’t be used for personalization. Please enter a child interest or learning goal.');
 
     // Simulate the PUT response coming back rejected for favorites.
     act(() => {
@@ -170,7 +159,7 @@ describe('server-rejected fields are actually visible (not silently swallowed)',
           childAge={3}
           serverErrors={{
             favorites:
-              'This response can’t be used for personalization. Please enter a child interest, learning goal, or support need.',
+              'This response can’t be used for personalization. Please enter a child interest or learning goal.',
           }}
         />,
       );
@@ -178,7 +167,7 @@ describe('server-rejected fields are actually visible (not silently swallowed)',
 
     const texts = findAllText(tree);
     expect(texts).toContain(
-      'This response can’t be used for personalization. Please enter a child interest, learning goal, or support need.',
+      'This response can’t be used for personalization. Please enter a child interest or learning goal.',
     );
   });
 
