@@ -25,18 +25,29 @@ typedef void (^GeofenceCompletion)(NSError * _Nullable error);
 + (instancetype)shared;
 
 /**
- * Register circular regions for the given locations array.
- * Each element must have keys: id (number), lat (number), lng (number), name (string), type (string).
- * Persists the list to UserDefaults for restoration after app restart or permission re-grant.
+ * Marks which account's LocationStore records subsequent registration/restore
+ * calls operate on. Must be called with the new account's id on login/account
+ * switch, before registerRegionsFromStoreWithCompletion: — see
+ * AuthContext.tsx's login()/logout() ordering and LocationStore.h.
  */
-- (void)registerRegionsWithLocations:(NSArray<NSDictionary *> *)locations
-                             baseURL:(NSString *)baseURL
-                          completion:(GeofenceCompletion)completion;
+- (void)setActiveAccount:(nullable NSString *)accountId;
+
+/** The account id set by setActiveAccount:, or nil if none/logged out. */
+- (nullable NSString *)activeAccountId;
+
+/**
+ * Registers circular regions for the active account's current LocationStore
+ * records — never from a list passed in by JS. This is what "register geofences
+ * from local records" means in practice; see LocationStore.h.
+ */
+- (void)registerRegionsFromStoreWithCompletion:(GeofenceCompletion)completion;
 
 - (void)unregisterAllRegions;
 - (NSArray<NSString *> *)registeredRegionIds;
 - (void)saveAuthToken:(NSString *)token;
 - (void)clearAuthToken;
+/** Account deletion: wipes this account's LocationStore data and unregisters regions/token. */
+- (void)clearAccountData:(NSString *)accountId;
 - (void)applicationDidBecomeActive;
 
 /** Exposes log method to NativeGeofenceModule for MODULE_INITIALIZE events. */

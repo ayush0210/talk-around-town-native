@@ -1,5 +1,6 @@
 #import "NativeGeofenceModule.h"
 #import "GeofenceLocationManager.h"
+#import "LocationStore.h"
 #import <React/RCTLog.h>
 #import <CoreLocation/CoreLocation.h>
 
@@ -25,17 +26,101 @@ RCT_EXPORT_METHOD(saveAuthToken:(NSString *)token) {
     [[GeofenceLocationManager shared] saveAuthToken:token];
 }
 
+/**
+ * Marks which account's LocationStore records subsequent CRUD/registration calls
+ * operate on. Must be called before any location CRUD on login/account-switch —
+ * see AuthContext.tsx's login()/logout() ordering.
+ */
+RCT_EXPORT_METHOD(setActiveAccount:(NSString *)accountId) {
+    [[GeofenceLocationManager shared] setActiveAccount:accountId];
+}
+
 RCT_EXPORT_METHOD(clearAuthToken) {
     [[GeofenceLocationManager shared] clearAuthToken];
 }
 
+/** Account deletion: permanently removes this account's saved-location data. */
+RCT_EXPORT_METHOD(clearAccountData:(NSString *)accountId
+                           resolver:(RCTPromiseResolveBlock)resolve
+                           rejecter:(RCTPromiseRejectBlock)reject) {
+    [[GeofenceLocationManager shared] clearAccountData:accountId];
+    resolve(nil);
+}
+
+// ---- Saved-location CRUD (LocationStore) ----
+
+RCT_EXPORT_METHOD(saveLocation:(NSDictionary *)location
+                       resolver:(RCTPromiseResolveBlock)resolve
+                       rejecter:(RCTPromiseRejectBlock)reject) {
+    NSString *accountId = [[GeofenceLocationManager shared] activeAccountId];
+    if (!accountId.length) {
+        reject(@"NO_ACTIVE_ACCOUNT", @"setActiveAccount() must be called before saveLocation()", nil);
+        return;
+    }
+    if (!location[@"id"] || !location[@"lat"] || !location[@"lng"]) {
+        reject(@"INVALID_LOCATION", @"id, lat, and lng are required", nil);
+        return;
+    }
+    [LocationStore upsertRecord:location account:accountId];
+    resolve(nil);
+}
+
+RCT_EXPORT_METHOD(reassignLocationId:(NSString *)oldId
+                                newId:(NSString *)newId
+                             resolver:(RCTPromiseResolveBlock)resolve
+                             rejecter:(RCTPromiseRejectBlock)reject) {
+    NSString *accountId = [[GeofenceLocationManager shared] activeAccountId];
+    if (!accountId.length) {
+        reject(@"NO_ACTIVE_ACCOUNT", @"setActiveAccount() must be called first", nil);
+        return;
+    }
+    [LocationStore reassignId:oldId toId:newId account:accountId];
+    resolve(nil);
+}
+
+RCT_EXPORT_METHOD(updateLocationRecord:(NSString *)locationId
+                                   patch:(NSDictionary *)patch
+                                resolver:(RCTPromiseResolveBlock)resolve
+                                rejecter:(RCTPromiseRejectBlock)reject) {
+    NSString *accountId = [[GeofenceLocationManager shared] activeAccountId];
+    if (!accountId.length) {
+        reject(@"NO_ACTIVE_ACCOUNT", @"setActiveAccount() must be called first", nil);
+        return;
+    }
+    [LocationStore updateFields:patch forId:locationId account:accountId];
+    resolve(nil);
+}
+
+RCT_EXPORT_METHOD(deleteLocationRecord:(NSString *)locationId
+                               resolver:(RCTPromiseResolveBlock)resolve
+                               rejecter:(RCTPromiseRejectBlock)reject) {
+    NSString *accountId = [[GeofenceLocationManager shared] activeAccountId];
+    if (!accountId.length) {
+        reject(@"NO_ACTIVE_ACCOUNT", @"setActiveAccount() must be called first", nil);
+        return;
+    }
+    [LocationStore deleteId:locationId account:accountId];
+    resolve(nil);
+}
+
+RCT_EXPORT_METHOD(getAllLocations:(RCTPromiseResolveBlock)resolve
+                          rejecter:(RCTPromiseRejectBlock)reject) {
+    NSString *accountId = [[GeofenceLocationManager shared] activeAccountId];
+    if (!accountId.length) {
+        resolve(@[]);
+        return;
+    }
+    resolve([LocationStore allForAccount:accountId]);
+}
+
+// ---- OS region registration (reads from LocationStore, not from JS args) ----
+
 /**
- * Registers iOS region monitoring for the given locations.
- * Requires CLAuthorizationStatus.authorizedAlways — rejects the promise if not granted.
- * locations is an array of {id, lat, lng, name, type}.
+ * Registers iOS region monitoring from the active account's current
+ * LocationStore records. Requires CLAuthorizationStatus.authorizedAlways —
+ * rejects the promise if not granted.
  */
-RCT_EXPORT_METHOD(registerGeofences:(NSArray *)locations
-                            resolver:(RCTPromiseResolveBlock)resolve
+RCT_EXPORT_METHOD(registerGeofences:(RCTPromiseResolveBlock)resolve
                             rejecter:(RCTPromiseRejectBlock)reject) {
     NSString *baseURL = [[NSUserDefaults standardUserDefaults] stringForKey:kBaseURL];
     if (!baseURL.length) {
@@ -43,9 +128,7 @@ RCT_EXPORT_METHOD(registerGeofences:(NSArray *)locations
         return;
     }
     [[GeofenceLocationManager shared]
-        registerRegionsWithLocations:locations
-        baseURL:baseURL
-        completion:^(NSError *err) {
+        registerRegionsFromStoreWithCompletion:^(NSError *err) {
             if (err) {
                 reject(@"GEOFENCE_ERROR", err.localizedDescription, err);
             } else {

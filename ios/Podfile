@@ -36,16 +36,14 @@ target 'Talk_around_town_trail' do
   # Push notification pods
   pod 'RNCPushNotificationIOS', :path => '../node_modules/@react-native-community/push-notification-ios'
 
-  # Firebase pods with modular headers
+  # Firebase pods with modular headers (App + Messaging only — Auth was removed,
+  # see @react-native-firebase/auth cleanup)
   pod 'Firebase', :modular_headers => true
   pod 'FirebaseCore', :modular_headers => true
   pod 'FirebaseCoreInternal', :modular_headers => true
-  pod 'FirebaseAuth', :modular_headers => true
   pod 'FirebaseMessaging', :modular_headers => true  # Added this
   pod 'FirebaseAppCheckInterop', :modular_headers => true
-  pod 'FirebaseAuthInterop', :modular_headers => true
   pod 'GoogleUtilities', :modular_headers => true
-  pod 'RecaptchaInterop', :modular_headers => true
   pod 'FirebaseCoreExtension', :modular_headers => true
   pod 'FirebaseInstallations', :modular_headers => true
 

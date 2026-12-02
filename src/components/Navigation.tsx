@@ -23,7 +23,6 @@ import MainScreen from '../screens/MainScreen';
 import ForgotPasswordScreen from '../screens/ForgotPasswordScreen';
 import LocationListScreen from '../screens/LocationList';
 import SettingsScreen from '../screens/SettingsScreen'; // Import SettingsScreen
-import {Location, LocationDetail} from '../types';
 import AboutScreen from '../screens/AboutScreen';
 import ChangePasswordScreen from '../screens/ChangePasswordScreen';
 import ReminderSettingsScreen from '../screens/ReminderSettingsScreen';
@@ -41,10 +40,9 @@ export type RootStackParamList = {
   About: undefined;
   Auth: undefined;
   Main: undefined;
-  LocationList: {
-    locations: Location[];
-    details: LocationDetail[];
-  };
+  // LocationList now loads its own data from LocationRepository on focus —
+  // see src/screens/LocationList.tsx — rather than taking it as a param.
+  LocationList: undefined;
   Settings: undefined;
   ChangePassword: undefined;
   Dashboard: undefined;
@@ -204,7 +202,7 @@ const RootNavigator = () => {
   // Fires once auth loading completes (handles killed → foreground via notification tap)
   useEffect(() => {
     consumePendingNotification();
-    GeofenceService.reconcilePermissions(userInfo.access_token).catch(() => {});
+    GeofenceService.reconcilePermissions().catch(() => {});
   }, [consumePendingNotification]);
 
   // Fires on every foreground transition (handles background → foreground)
@@ -212,7 +210,7 @@ const RootNavigator = () => {
     const sub = AppState.addEventListener('change', state => {
       if (state === 'active') {
         consumePendingNotification();
-        GeofenceService.reconcilePermissions(userInfo.access_token).catch(() => {});
+        GeofenceService.reconcilePermissions().catch(() => {});
       }
     });
     return () => sub.remove();

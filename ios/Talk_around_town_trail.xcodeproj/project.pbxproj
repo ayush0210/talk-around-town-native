@@ -14,6 +14,7 @@
 		3512D77CB621375338FD8FC6 /* Pods_Talk_around_town_trail_Talk_around_town_trailTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 462EDA945B541433E18BA0A5 /* Pods_Talk_around_town_trail_Talk_around_town_trailTests.framework */; };
 		3DCBFB63157298073A1DE568 /* Pods_Talk_around_town_trail.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CA4CED57D26BCE35A2B69517 /* Pods_Talk_around_town_trail.framework */; };
 		503782067137302B481447E7 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A4813D337ADFEB93CC108C9F /* PrivacyInfo.xcprivacy */; };
+		56A75D13A7A4E4688C7AD984 /* GLMKeychain.m in Sources */ = {isa = PBXBuildFile; fileRef = 7681E590D3D31C8CFE3363E1 /* GLMKeychain.m */; };
 		81AB9BB82411601600AC10FF /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */; };
 		8525A5792FE0CE9E00A8033D /* GeofenceLocationManager.m in Sources */ = {isa = PBXBuildFile; fileRef = 8525A5762FE0CE9D00A8033D /* GeofenceLocationManager.m */; };
 		8525A57A2FE0CE9E00A8033D /* NativeGeofenceModule.m in Sources */ = {isa = PBXBuildFile; fileRef = 8525A5782FE0CE9D00A8033D /* NativeGeofenceModule.m */; };
@@ -23,6 +24,7 @@
 		8C0959E61E74979102EF28A8 /* ExpoModulesProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9FEF51E59B6C5A31D67800E /* ExpoModulesProvider.swift */; };
 		B3E4F5061A7C9D0E12CAFE02 /* GeofenceLocationManagerTests.m in Sources */ = {isa = PBXBuildFile; fileRef = B3E4F5061A7C9D0E12CAFE01 /* GeofenceLocationManagerTests.m */; };
 		E387D56D841E4167BF44B90C /* SceneDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = 5E83C46EE59F4AE78C78E02C /* SceneDelegate.m */; };
+		EEF097416B4A1521113B041A /* LocationStore.m in Sources */ = {isa = PBXBuildFile; fileRef = 4D5D8FE36CD2AC525556464A /* LocationStore.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -47,14 +49,17 @@
 		13B07FB81A68108700A75B9A /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = PrivacyInfo.xcprivacy; path = Talk_around_town_trail/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		30AAC23813EC62329BFDDD0E /* Pods-Talk_around_town_trail.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Talk_around_town_trail.debug.xcconfig"; path = "Target Support Files/Pods-Talk_around_town_trail/Pods-Talk_around_town_trail.debug.xcconfig"; sourceTree = "<group>"; };
 		462EDA945B541433E18BA0A5 /* Pods_Talk_around_town_trail_Talk_around_town_trailTests.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Talk_around_town_trail_Talk_around_town_trailTests.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		4D5D8FE36CD2AC525556464A /* LocationStore.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = LocationStore.m; path = Talk_around_town_trail/LocationStore.m; sourceTree = "<group>"; };
 		5A5C5B29A139ED562AD7E2B9 /* Pods-Talk_around_town_trail-Talk_around_town_trailTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Talk_around_town_trail-Talk_around_town_trailTests.debug.xcconfig"; path = "Target Support Files/Pods-Talk_around_town_trail-Talk_around_town_trailTests/Pods-Talk_around_town_trail-Talk_around_town_trailTests.debug.xcconfig"; sourceTree = "<group>"; };
 		5E83C46EE59F4AE78C78E02C /* SceneDelegate.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; name = SceneDelegate.m; path = Talk_around_town_trail/SceneDelegate.m; sourceTree = "<group>"; };
 		72CDF2FD44312D43009D2904 /* Pods-Talk_around_town_trail-Talk_around_town_trailTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Talk_around_town_trail-Talk_around_town_trailTests.release.xcconfig"; path = "Target Support Files/Pods-Talk_around_town_trail-Talk_around_town_trailTests/Pods-Talk_around_town_trail-Talk_around_town_trailTests.release.xcconfig"; sourceTree = "<group>"; };
+		7681E590D3D31C8CFE3363E1 /* GLMKeychain.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = GLMKeychain.m; path = Talk_around_town_trail/GLMKeychain.m; sourceTree = "<group>"; };
+		7726957092758EB02B2D2975 /* LocationStore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = LocationStore.h; path = Talk_around_town_trail/LocationStore.h; sourceTree = "<group>"; };
 		81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.storyboard; name = LaunchScreen.storyboard; path = Talk_around_town_trail/LaunchScreen.storyboard; sourceTree = "<group>"; };
-		8525A5752FE0CE9D00A8033D /* GeofenceLocationManager.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeofenceLocationManager.h; sourceTree = "<group>"; };
-		8525A5762FE0CE9D00A8033D /* GeofenceLocationManager.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GeofenceLocationManager.m; sourceTree = "<group>"; };
-		8525A5772FE0CE9D00A8033D /* NativeGeofenceModule.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NativeGeofenceModule.h; sourceTree = "<group>"; };
-		8525A5782FE0CE9D00A8033D /* NativeGeofenceModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = NativeGeofenceModule.m; sourceTree = "<group>"; };
+		8525A5752FE0CE9D00A8033D /* GeofenceLocationManager.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = GeofenceLocationManager.h; path = Talk_around_town_trail/GeofenceLocationManager.h; sourceTree = "<group>"; };
+		8525A5762FE0CE9D00A8033D /* GeofenceLocationManager.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = GeofenceLocationManager.m; path = Talk_around_town_trail/GeofenceLocationManager.m; sourceTree = "<group>"; };
+		8525A5772FE0CE9D00A8033D /* NativeGeofenceModule.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = NativeGeofenceModule.h; path = Talk_around_town_trail/NativeGeofenceModule.h; sourceTree = "<group>"; };
+		8525A5782FE0CE9D00A8033D /* NativeGeofenceModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = NativeGeofenceModule.m; path = Talk_around_town_trail/NativeGeofenceModule.m; sourceTree = "<group>"; };
 		8566A8EE2CF548EF00F54CCB /* Talk_around_town_trail.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; name = Talk_around_town_trail.entitlements; path = Talk_around_town_trail/Talk_around_town_trail.entitlements; sourceTree = "<group>"; };
 		8592A8372CEDA9AA005C2C1A /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
 		8592A8392CEDAB0F005C2C1A /* Talk_around_town_trailRelease.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; name = Talk_around_town_trailRelease.entitlements; path = Talk_around_town_trail/Talk_around_town_trailRelease.entitlements; sourceTree = "<group>"; };
@@ -64,6 +69,7 @@
 		A9FEF51E59B6C5A31D67800E /* ExpoModulesProvider.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ExpoModulesProvider.swift; path = "Pods/Target Support Files/Pods-Talk_around_town_trail/ExpoModulesProvider.swift"; sourceTree = "<group>"; };
 		B3E4F5061A7C9D0E12CAFE01 /* GeofenceLocationManagerTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GeofenceLocationManagerTests.m; sourceTree = "<group>"; };
 		CA4CED57D26BCE35A2B69517 /* Pods_Talk_around_town_trail.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Talk_around_town_trail.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		E6127BF347DC04D230F8591F /* GLMKeychain.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = GLMKeychain.h; path = Talk_around_town_trail/GLMKeychain.h; sourceTree = "<group>"; };
 		E762C38FF09B47059298D2F5 /* SceneDelegate.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = SceneDelegate.h; path = Talk_around_town_trail/SceneDelegate.h; sourceTree = "<group>"; };
 		ED297162215061F000B7C4FE /* JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = JavaScriptCore.framework; path = System/Library/Frameworks/JavaScriptCore.framework; sourceTree = SDKROOT; };
 		FDD5DBE3E065C1906A28236D /* Pods-Talk_around_town_trail.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Talk_around_town_trail.release.xcconfig"; path = "Target Support Files/Pods-Talk_around_town_trail/Pods-Talk_around_town_trail.release.xcconfig"; sourceTree = "<group>"; };
@@ -114,6 +120,10 @@
 				8525A5762FE0CE9D00A8033D /* GeofenceLocationManager.m */,
 				8525A5772FE0CE9D00A8033D /* NativeGeofenceModule.h */,
 				8525A5782FE0CE9D00A8033D /* NativeGeofenceModule.m */,
+				E6127BF347DC04D230F8591F /* GLMKeychain.h */,
+				7681E590D3D31C8CFE3363E1 /* GLMKeychain.m */,
+				7726957092758EB02B2D2975 /* LocationStore.h */,
+				4D5D8FE36CD2AC525556464A /* LocationStore.m */,
 				8566A8EE2CF548EF00F54CCB /* Talk_around_town_trail.entitlements */,
 				8592A8392CEDAB0F005C2C1A /* Talk_around_town_trailRelease.entitlements */,
 				8592A8372CEDA9AA005C2C1A /* GoogleService-Info.plist */,
@@ -518,6 +528,8 @@
 				13B07FC11A68108700A75B9A /* main.m in Sources */,
 				8525A5792FE0CE9E00A8033D /* GeofenceLocationManager.m in Sources */,
 				8525A57A2FE0CE9E00A8033D /* NativeGeofenceModule.m in Sources */,
+				56A75D13A7A4E4688C7AD984 /* GLMKeychain.m in Sources */,
+				EEF097416B4A1521113B041A /* LocationStore.m in Sources */,
 				8C0959E61E74979102EF28A8 /* ExpoModulesProvider.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -680,7 +692,6 @@
 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
 				CXX = "";
-				DEVELOPMENT_TEAM = HL33M2633T;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -780,7 +791,6 @@
 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
 				COPY_PHASE_STRIP = YES;
 				CXX = "";
-				DEVELOPMENT_TEAM = HL33M2633T;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;

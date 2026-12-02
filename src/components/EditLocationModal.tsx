@@ -15,11 +15,10 @@ import {
 } from 'react-native';
 import {Dropdown} from 'react-native-element-dropdown';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
-import {fetchWithAuth} from '../api/auth';
-import {BASE_URL} from '../config';
 import {LOCATION_TYPES} from '../data/locationTypes';
 import {SavedLocation} from '../types';
 import {normalizeDescriptionInput} from '../utils/locationFormUtils';
+import LocationRepository from '../services/LocationRepository';
 
 interface Props {
   visible: boolean;
@@ -59,29 +58,25 @@ const EditLocationModal: React.FC<Props> = ({
       Alert.alert('Missing Information', 'Please enter a name and select a location type.');
       return;
     }
+    if (!token) {
+      Alert.alert('Error', 'You must be logged in to edit a location.');
+      return;
+    }
 
     setIsSubmitting(true);
     try {
-      const res = await fetchWithAuth(`${BASE_URL}/endpoint/updateLocation`, {
-        method: 'PUT',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          id: location.id,
+      // Name/description are local-only edits; the backend is only contacted
+      // (inside LocationRepository.update) when the category actually changes
+      // — see LocationRepository.ts. Coordinates are never part of this call.
+      await LocationRepository.update(
+        location.id,
+        {
           name: name.trim(),
-          type: selectedOption,
+          category: selectedOption,
           description: normalizeDescriptionInput(description),
-        }),
-      });
-
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        Alert.alert('Error', body.message || body.error || 'Failed to update location. Please try again.');
-        return;
-      }
+        },
+        token,
+      );
 
       await onSaved();
       Alert.alert('Success', 'Location updated successfully!');

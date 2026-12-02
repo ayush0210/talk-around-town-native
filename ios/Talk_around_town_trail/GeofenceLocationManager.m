@@ -1,19 +1,29 @@
 #import "GeofenceLocationManager.h"
+#import "LocationStore.h"
+#import "GLMKeychain.h"
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
 
-// UserDefaults keys — shared with NativeGeofenceModule.m
-static NSString *const kAuthToken       = @"geofence_auth_token";
+// UserDefaults keys — shared with NativeGeofenceModule.m. Only non-sensitive
+// data lives here now: base URL, diagnostics, pending/retry/recent-event
+// bookkeeping. The auth token (Keychain, see kAuthKeychainService below) and
+// saved-location coordinates (LocationStore.h, Keychain-backed) do not.
 static NSString *const kBaseURL         = @"geofence_base_url";
-static NSString *const kCachedRegions   = @"geofence_regions";
 static NSString *const kDiagEvents      = @"geofence_diag_events";
 static NSString *const kPendingNotif    = @"geofence_pending_notification";
 static NSString *const kRetryEvents     = @"geofence_retry_events";
 static NSString *const kRecentEvents    = @"geofence_recent_events";
+static NSString *const kActiveAccount   = @"geofence_active_account";
 static const NSInteger kMaxDiagEvents   = 50;
 static const NSInteger kMaxRetryEvents  = 20;
 static const CLLocationDistance kRadius = 100.0; // metres — matches Android & backend
 static const NSTimeInterval kDuplicateWindowSeconds = 10 * 60;
+static const NSInteger kMaxOSRegions    = 20; // CLLocationManager's per-app monitored-region cap
+
+// Keychain service/account for the JWT access token (one device-wide token, not
+// per saved-account-id — the active account owns whichever token is currently stored).
+static NSString *const kAuthKeychainService = @"com.enact.auth";
+static NSString *const kAuthKeychainAccount = @"access_token";
 
 // Class-level serial queue serializes all retry-queue reads and writes.
 // Using a class-level (not instance-level) queue guards correctly even if the
@@ -27,7 +37,9 @@ static dispatch_queue_t GLM_retryQueue(void) {
     return q;
 }
 
-@implementation GeofenceLocationManager
+@implementation GeofenceLocationManager {
+    NSString *_activeAccountId;
+}
 
 + (instancetype)shared {
     static GeofenceLocationManager *instance;
@@ -45,27 +57,57 @@ static dispatch_queue_t GLM_retryQueue(void) {
         // Required for background region monitoring to work when app is suspended
         _locationManager.allowsBackgroundLocationUpdates = YES;
         _locationManager.pausesLocationUpdatesAutomatically = NO;
+        _activeAccountId = [[NSUserDefaults standardUserDefaults] stringForKey:kActiveAccount];
     }
     return self;
 }
 
 #pragma mark - Public API
 
+- (void)setActiveAccount:(NSString *)accountId {
+    _activeAccountId = accountId;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if (accountId.length) {
+        [ud setObject:accountId forKey:kActiveAccount];
+    } else {
+        [ud removeObjectForKey:kActiveAccount];
+    }
+    [ud synchronize];
+    [self logEvent:@"ACCOUNT_SET" meta:nil];
+}
+
+- (NSString *)activeAccountId {
+    return _activeAccountId;
+}
+
 - (void)saveAuthToken:(NSString *)token {
-    [[NSUserDefaults standardUserDefaults] setObject:token forKey:kAuthToken];
-    [[NSUserDefaults standardUserDefaults] synchronize];
+    [GLMKeychain setString:token service:kAuthKeychainService account:kAuthKeychainAccount];
     [self logEvent:@"TOKEN_SAVED" meta:nil];
     [self retryPendingGeofenceEvents];
 }
 
 - (void)clearAuthToken {
-    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kAuthToken];
-    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kCachedRegions];
+    [GLMKeychain deleteService:kAuthKeychainService account:kAuthKeychainAccount];
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:kPendingNotif];
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:kRetryEvents];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kActiveAccount];
     [[NSUserDefaults standardUserDefaults] synchronize];
     [self unregisterAllRegions];
+    _activeAccountId = nil;
     [self logEvent:@"TOKEN_CLEARED" meta:nil];
+}
+
+/**
+ * Account deletion: permanently removes this account's saved-location data and
+ * unregisters/clears everything else logout already clears, so no queued
+ * background work (a region still monitored, a retry still queued) can fire for
+ * this account afterward.
+ */
+- (void)clearAccountData:(NSString *)accountId {
+    [self unregisterAllRegions];
+    [LocationStore clearAccount:accountId];
+    [self clearAuthToken];
+    [self logEvent:@"ACCOUNT_DATA_CLEARED" meta:nil];
 }
 
 - (void)applicationDidBecomeActive {
@@ -73,15 +115,12 @@ static dispatch_queue_t GLM_retryQueue(void) {
     [self retryPendingGeofenceEvents];
 }
 
-- (void)registerRegionsWithLocations:(NSArray<NSDictionary *> *)locations
-                             baseURL:(NSString *)baseURL
-                          completion:(GeofenceCompletion)completion {
-    // Persist baseURL for use in background network calls
-    [[NSUserDefaults standardUserDefaults] setObject:baseURL forKey:kBaseURL];
-
-    // Persist locations so they can be restored after the permission is granted
-    [[NSUserDefaults standardUserDefaults] setObject:locations forKey:kCachedRegions];
-    [[NSUserDefaults standardUserDefaults] synchronize];
+- (void)registerRegionsFromStoreWithCompletion:(GeofenceCompletion)completion {
+    if (!_activeAccountId.length) {
+        if (completion) completion(nil);
+        return;
+    }
+    NSArray<NSDictionary *> *locations = [LocationStore allForAccount:_activeAccountId];
 
     // iOS region monitoring requires kCLAuthorizationStatusAuthorizedAlways.
     // If not yet granted, request it — the delegate will re-register once granted.
@@ -104,13 +143,26 @@ static dispatch_queue_t GLM_retryQueue(void) {
     // Clear existing regions before re-registering (always operate on the full set)
     [self unregisterAllRegions];
 
+    // CLLocationManager enforces a per-app cap (kMaxOSRegions); registering more
+    // fails the whole batch. Prioritize the most recently added locations so a
+    // long-time user doesn't silently lose geofencing for every saved location.
+    NSArray<NSDictionary *> *sorted = [locations sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [b[@"createdAt"] compare:a[@"createdAt"] ?: @0];
+    }];
+    NSArray<NSDictionary *> *toRegister = sorted.count > kMaxOSRegions
+        ? [sorted subarrayWithRange:NSMakeRange(0, kMaxOSRegions)] : sorted;
+    if (toRegister.count < sorted.count) {
+        [self logEvent:@"REGIONS_OS_LIMIT_TRUNCATED" meta:@{@"total": @(sorted.count), @"registered": @(toRegister.count)}];
+    }
+
     NSInteger count = 0;
-    for (NSDictionary *loc in locations) {
+    for (NSDictionary *loc in toRegister) {
         NSString *identifier = [NSString stringWithFormat:@"%@", loc[@"id"]];
         CLLocationCoordinate2D center = CLLocationCoordinate2DMake(
             [loc[@"lat"] doubleValue], [loc[@"lng"] doubleValue]);
+        CLLocationDistance radius = loc[@"radiusMeters"] ? [loc[@"radiusMeters"] doubleValue] : kRadius;
         CLCircularRegion *region = [[CLCircularRegion alloc]
-            initWithCenter:center radius:kRadius identifier:identifier];
+            initWithCenter:center radius:radius identifier:identifier];
         region.notifyOnEntry = YES;
         region.notifyOnExit  = NO;
         [_locationManager startMonitoringForRegion:region];
@@ -144,12 +196,8 @@ static dispatch_queue_t GLM_retryQueue(void) {
     [self logEvent:@"AUTH_STATUS_CHANGED" meta:@{@"status": @(status)}];
 
     if (status == kCLAuthorizationStatusAuthorizedAlways) {
-        // User just granted "Always" — restore any pending region registrations
-        NSArray *cached = [[NSUserDefaults standardUserDefaults] arrayForKey:kCachedRegions];
-        NSString *baseURL = [[NSUserDefaults standardUserDefaults] stringForKey:kBaseURL];
-        if (cached.count > 0 && baseURL.length > 0) {
-            [self registerRegionsWithLocations:cached baseURL:baseURL completion:nil];
-        }
+        // User just granted "Always" — restore from the local store.
+        [self registerRegionsFromStoreWithCompletion:nil];
     }
 }
 
@@ -177,7 +225,7 @@ static dispatch_queue_t GLM_retryQueue(void) {
  * Shows a local notification with the returned tip content — no FCM dependency.
  */
 - (void)handleRegionEnter:(NSString *)locationId {
-    NSString *token   = [[NSUserDefaults standardUserDefaults] stringForKey:kAuthToken];
+    NSString *token   = [GLMKeychain stringForService:kAuthKeychainService account:kAuthKeychainAccount];
     NSString *baseURL = [[NSUserDefaults standardUserDefaults] stringForKey:kBaseURL];
     if (!token.length || !baseURL.length) {
         [self logEvent:@"REGION_ENTER_NO_CREDENTIALS" meta:@{@"locationId": locationId}];
@@ -224,7 +272,7 @@ static dispatch_queue_t GLM_retryQueue(void) {
 - (void)sendGeofenceEnterForLocationId:(NSString *)locationId
                         idempotencyKey:(NSString *)idempotencyKey
                             completion:(void (^)(void))completion {
-    NSString *token   = [[NSUserDefaults standardUserDefaults] stringForKey:kAuthToken];
+    NSString *token   = [GLMKeychain stringForService:kAuthKeychainService account:kAuthKeychainAccount];
     NSString *baseURL = [[NSUserDefaults standardUserDefaults] stringForKey:kBaseURL];
     if (!token.length || !baseURL.length) {
         [self enqueueRetryForLocationId:locationId idempotencyKey:idempotencyKey reason:@"missing_credentials"];
@@ -262,7 +310,23 @@ static dispatch_queue_t GLM_retryQueue(void) {
                 NSString *status = json[@"status"];
 
                 if ([status isEqualToString:@"success"]) {
-                    NSString *title = json[@"title"] ?: @"You've arrived at a saved location";
+                    // The backend only ever returns `locationName` for a pre-migration
+                    // legacy row (see utils/locationNotificationPayload.js on the
+                    // backend). For every location created after the privacy
+                    // migration it's absent, so the real display name is substituted
+                    // in here from this device's own LocationStore record — the
+                    // backend never learns it.
+                    NSString *backendName = json[@"locationName"];
+                    NSString *localName = nil;
+                    if (!backendName.length && self->_activeAccountId.length) {
+                        NSDictionary *record = [LocationStore recordForId:locationId account:self->_activeAccountId];
+                        localName = record[@"name"];
+                    }
+                    NSString *locationName = backendName.length ? backendName : localName;
+
+                    NSString *title = locationName.length
+                        ? [NSString stringWithFormat:@"You've arrived at %@", locationName]
+                        : (json[@"title"] ?: @"You've arrived at your saved location");
                     NSString *notifBody = json[@"body"] ?: @"Tap for parenting tips";
 
                     // Store for JS to consume on next foreground via getPendingNotification()
@@ -482,12 +546,8 @@ static dispatch_queue_t GLM_retryQueue(void) {
         if (_locationManager.monitoredRegions.count > 0) {
             [self unregisterAllRegions];
         }
-    } else {
-        NSArray *cached = [[NSUserDefaults standardUserDefaults] arrayForKey:kCachedRegions];
-        NSString *baseURL = [[NSUserDefaults standardUserDefaults] stringForKey:kBaseURL];
-        if (cached.count > 0 && baseURL.length > 0 && _locationManager.monitoredRegions.count == 0) {
-            [self registerRegionsWithLocations:cached baseURL:baseURL completion:nil];
-        }
+    } else if (_activeAccountId.length && _locationManager.monitoredRegions.count == 0) {
+        [self registerRegionsFromStoreWithCompletion:nil];
     }
 
     [[UNUserNotificationCenter currentNotificationCenter] getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {

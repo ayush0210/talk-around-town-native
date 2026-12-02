@@ -5,15 +5,23 @@ export interface Location {
     longitudeDelta?: number;
   }
 
+  // `id` is an opaque string — either the backend-assigned id, or a "local-…"
+  // placeholder while a newly-created location hasn't yet synced (see
+  // LocationRepository.ts). It is no longer the raw numeric DB primary key:
+  // coordinates/name/description for this type live only in the native,
+  // encrypted LocationStore, never on the backend.
   export interface SavedLocation extends Location {
-    id: number;
+    id: string;
     name: string;
     type: string;
     description: string | null;
   }
 
+  // Display-only shape MainScreen/LocationList render markers and list rows
+  // from — built locally from LocationRepository.getAll(), never fetched from
+  // the backend. `id` is the same opaque string as SavedLocation.id.
   export interface LocationDetail {
-    id: number;
+    id: string;
     title: string;
     type: string;
     description: string | null;

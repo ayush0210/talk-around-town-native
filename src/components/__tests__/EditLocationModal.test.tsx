@@ -16,7 +16,7 @@ const flushMicrotasks = () => act(async () => {
 
 describe('EditLocationModal', () => {
   const location: SavedLocation = {
-    id: 42,
+    id: '42',
     name: 'Library',
     type: 'Library',
     description: 'Quiet reading corner',

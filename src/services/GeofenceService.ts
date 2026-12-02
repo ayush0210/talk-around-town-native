@@ -2,7 +2,16 @@
  * GeofenceService — React Native bridge to the native geofence module.
  *
  * This is the ONLY file that should import NativeModules.NativeGeofenceModule.
- * All other JS code (AuthContext, LocationList, App) calls GeofenceService methods.
+ * All other JS code (AuthContext, LocationRepository, App) calls GeofenceService
+ * methods — see LocationRepository.ts for the saved-location CRUD orchestration
+ * that sits on top of this.
+ *
+ * Privacy migration note: registerGeofences() no longer takes a locations array.
+ * The native layer (NativeGeofenceModule.kt / .m) now owns the encrypted,
+ * account-scoped LocationStore and reads from it directly — coordinates are
+ * never round-tripped through this file or fetched from the backend. The old
+ * GET /endpoint/geofence-sync network call that used to seed registration with
+ * server-held lat/lng has been removed from this service entirely.
  *
  * The native module is available on both Android (NativeGeofenceModule.kt)
  * and iOS (NativeGeofenceModule.m). If the module is not linked (e.g. web or
@@ -11,13 +20,12 @@
 
 import {NativeModules, PermissionsAndroid, Platform} from 'react-native';
 import notifee from '@notifee/react-native';
-import {BASE_URL} from '../config';
 import DLogger from '../diagnostics/DiagnosticsLogger';
+import {BASE_URL} from '../config';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const Native: any = NativeModules.NativeGeofenceModule;
-let hasSyncedThisProcess = false;
-let syncInFlight: Promise<void> | null = null;
+let hasRegisteredThisProcess = false;
 
 const isAvailable = (): boolean => {
   if (!Native) {
@@ -27,12 +35,17 @@ const isAvailable = (): boolean => {
   return true;
 };
 
-export interface GeofenceLocation {
-  id: number;
-  name: string;
-  type: string;
+/** A saved location exactly as held in the native, encrypted LocationStore. */
+export interface NativeLocationRecord {
+  id: string;
   lat: number;
   lng: number;
+  name: string;
+  category: string;
+  description?: string | null;
+  radiusMeters: number;
+  pendingSync: boolean;
+  createdAt: number;
 }
 
 export interface PendingNotificationData {
@@ -59,8 +72,21 @@ const GeofenceService = {
   },
 
   /**
-   * Persist the JWT access token to native storage (SharedPreferences / UserDefaults).
-   * Call immediately after a successful login so that background tasks authenticate.
+   * Scopes subsequent CRUD/registration calls to this account's LocationStore
+   * file. Call on login (before any location CRUD) and on logout (with
+   * undefined/empty to detach). See NativeGeofenceModule's account-isolation
+   * contract — a stale accountId here would leak one user's geofences to another.
+   */
+  setActiveAccount(accountId: string): void {
+    if (!isAvailable()) return;
+    Native.setActiveAccount(accountId);
+    hasRegisteredThisProcess = false;
+    DLogger.log('GEOFENCE_ACTIVE_ACCOUNT_SET');
+  },
+
+  /**
+   * Persist the JWT access token to native storage. Call immediately after a
+   * successful login so that background tasks authenticate.
    */
   saveAuthToken(token: string): void {
     if (!isAvailable()) return;
@@ -69,29 +95,75 @@ const GeofenceService = {
   },
 
   /**
-   * Clear the token and unregister all geofences.
-   * Call on logout or account deletion.
+   * Clear the token and unregister all geofences. Call on logout. Does NOT
+   * delete the account's saved-location data — see clearAccountData() for
+   * account deletion.
    */
   clearAuthToken(): void {
     if (!isAvailable()) return;
     Native.clearAuthToken();
-    hasSyncedThisProcess = false;
+    hasRegisteredThisProcess = false;
     DLogger.log('GEOFENCE_TOKEN_CLEARED');
   },
 
   /**
-   * Register geofences for all of the user's saved locations.
-   * Replaces any previously registered set. Call after:
-   *   1. Successful login
-   *   2. Adding a location
-   *   3. Deleting a location
-   *   4. Location permission granted
+   * Permanently deletes this account's saved-location data (account deletion).
    */
-  async registerGeofences(locations: GeofenceLocation[]): Promise<void> {
+  async clearAccountData(accountId: string): Promise<void> {
     if (!isAvailable()) return;
     try {
-      await Native.registerGeofences(locations);
-      DLogger.log('GEOFENCES_REGISTERED_FROM_JS', {count: locations.length});
+      await Native.clearAccountData(accountId);
+      DLogger.log('GEOFENCE_ACCOUNT_DATA_CLEARED');
+    } catch (e: any) {
+      DLogger.log('GEOFENCE_ACCOUNT_DATA_CLEAR_ERROR', {error: String(e?.message ?? e)}, true);
+    }
+  },
+
+  // ---- Saved-location CRUD (delegates straight to the native LocationStore) ----
+
+  async saveLocation(record: NativeLocationRecord): Promise<void> {
+    if (!isAvailable()) return;
+    await Native.saveLocation(record);
+  },
+
+  async reassignLocationId(oldId: string, newId: string): Promise<void> {
+    if (!isAvailable()) return;
+    await Native.reassignLocationId(oldId, newId);
+  },
+
+  async updateLocationRecord(
+    id: string,
+    patch: Partial<Pick<NativeLocationRecord, 'name' | 'category' | 'description'>>,
+  ): Promise<void> {
+    if (!isAvailable()) return;
+    await Native.updateLocationRecord(id, patch);
+  },
+
+  async deleteLocationRecord(id: string): Promise<void> {
+    if (!isAvailable()) return;
+    await Native.deleteLocationRecord(id);
+  },
+
+  async getAllLocations(): Promise<NativeLocationRecord[]> {
+    if (!isAvailable()) return [];
+    try {
+      return (await Native.getAllLocations()) ?? [];
+    } catch {
+      return [];
+    }
+  },
+
+  /**
+   * Registers OS geofences from the active account's current LocationStore
+   * records. Call after any saved-location create/update/delete, and once on
+   * login/app-startup/permission-grant.
+   */
+  async registerGeofences(): Promise<void> {
+    if (!isAvailable()) return;
+    try {
+      await Native.registerGeofences();
+      hasRegisteredThisProcess = true;
+      DLogger.log('GEOFENCES_REGISTERED_FROM_JS');
     } catch (e: any) {
       DLogger.log('GEOFENCES_REGISTER_ERROR', {error: String(e?.message ?? e)}, true);
     }
@@ -152,75 +224,13 @@ const GeofenceService = {
   },
 
   /**
-   * Fetch the user's saved locations from the backend and register geofences.
-   * Convenience method: combines the GET /endpoint/geofence-sync request with registerGeofences.
-   * Use this on startup / login to ensure native layer has the latest location set.
-   */
-  async syncAndRegister(accessToken: string): Promise<void> {
-    if (Platform.OS === 'android') {
-      const fineGranted = await PermissionsAndroid.check(
-        PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
-      );
-      const backgroundGranted =
-        Platform.Version < 29 ||
-        (await PermissionsAndroid.check(
-          PermissionsAndroid.PERMISSIONS.ACCESS_BACKGROUND_LOCATION,
-        ));
-      if (!fineGranted || !backgroundGranted) {
-        DLogger.log('GEOFENCE_SYNC_SKIPPED_PERMISSION', {
-          fineGranted,
-          backgroundGranted,
-        }, true);
-        return;
-      }
-    }
-
-    if (syncInFlight) {
-      DLogger.log('GEOFENCE_SYNC_JOIN_IN_FLIGHT');
-      return syncInFlight;
-    }
-
-    syncInFlight = (async () => {
-      const response = await fetch(`${BASE_URL}/endpoint/geofence-sync`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-      });
-      if (!response.ok) {
-        DLogger.log('GEOFENCE_SYNC_HTTP_ERROR', {status: response.status}, true);
-        return;
-      }
-      const data = await response.json();
-      const locations: GeofenceLocation[] = (data.locations ?? []).map((l: any) => ({
-        id: l.id,
-        name: l.name,
-        type: l.type,
-        lat: parseFloat(l.lat),
-        lng: parseFloat(l.lng),
-      }));
-      DLogger.log('GEOFENCE_SYNC_FETCHED', {count: locations.length});
-      await GeofenceService.registerGeofences(locations);
-      hasSyncedThisProcess = true;
-    })();
-
-    try {
-      await syncInFlight;
-    } catch (e: any) {
-      DLogger.log('GEOFENCE_SYNC_ERROR', {error: String(e?.message ?? e)}, true);
-    } finally {
-      syncInFlight = null;
-    }
-  },
-
-  /**
    * Lightweight foreground reconciliation. Android can lose background location
    * or notification permission in Settings while native geofences remain cached.
    * If location permission is gone, unregister stale native geofences. If it is
-   * restored and we have a token, re-sync canonical backend locations.
+   * restored (or nothing has been registered yet this process), re-register from
+   * the local store.
    */
-  async reconcilePermissions(accessToken?: string): Promise<void> {
+  async reconcilePermissions(): Promise<void> {
     if (Platform.OS !== 'android') {
       DLogger.log('GEOFENCE_PERMISSION_RECONCILE_IOS_NATIVE');
       return;
@@ -254,16 +264,12 @@ const GeofenceService = {
         return;
       }
 
-      if (accessToken && (!hasSyncedThisProcess || registeredIds.length === 0)) {
-        DLogger.log('GEOFENCE_PERMISSION_RECONCILE_SYNC_REQUIRED', {
+      if (!hasRegisteredThisProcess || registeredIds.length === 0) {
+        DLogger.log('GEOFENCE_PERMISSION_RECONCILE_REGISTER_REQUIRED', {
           reason: registeredIds.length === 0 ? 'empty_cache' : 'first_process_reconcile',
           registeredCount: registeredIds.length,
         }, true);
-        await GeofenceService.syncAndRegister(accessToken);
-      } else if (accessToken) {
-        DLogger.log('GEOFENCE_PERMISSION_RECONCILE_SYNC_SKIPPED_REGISTERED', {
-          registeredCount: registeredIds.length,
-        });
+        await GeofenceService.registerGeofences();
       }
     } catch (e: any) {
       DLogger.log('GEOFENCE_PERMISSION_RECONCILE_ERROR', {

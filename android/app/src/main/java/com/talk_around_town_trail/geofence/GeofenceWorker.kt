@@ -36,6 +36,9 @@ class GeofenceWorker(appCtx: Context, params: WorkerParameters) :
         const val PREFS_AUTH = "geofence_auth"
         const val KEY_AUTH_TOKEN = "auth_token"
         const val KEY_BASE_URL = "base_url"
+        // Shared with NativeGeofenceModule.setActiveAccount() / GeofenceBootReceiver —
+        // the single key name all three files use to scope LocationStore access.
+        const val KEY_ACTIVE_ACCOUNT = "active_account_id"
         private const val CHANNEL_ID = "geofence-tips"
         private const val CHANNEL_NAME = "Location Tips"
         private const val MAX_RETRIES = 3
@@ -48,7 +51,7 @@ class GeofenceWorker(appCtx: Context, params: WorkerParameters) :
             ?: return@withContext Result.failure()
         val idempotencyKey = inputData.getString(KEY_IDEMPOTENCY) ?: locationId
 
-        val prefs = applicationContext.getSharedPreferences(PREFS_AUTH, Context.MODE_PRIVATE)
+        val prefs = SecureStorage.get(applicationContext, PREFS_AUTH)
         val token = prefs.getString(KEY_AUTH_TOKEN, null)
         val baseUrl = prefs.getString(KEY_BASE_URL, null)
 
@@ -121,13 +124,31 @@ class GeofenceWorker(appCtx: Context, params: WorkerParameters) :
             val json = JSONObject(responseText)
             when (json.optString("status")) {
                 "success" -> {
-                    val title = json.optString("title", "You've arrived at a saved location")
-                    val body = json.optString("body", "Tap for parenting tips")
                     val notificationType = json.optString("notificationType", "location_parenting_tips")
                     val locationType = json.optString("locationType", "")
-                    val locationName = json.optString("locationName", "")
                     val generatedTipMetadata = json.optJSONObject("generatedTipMetadata")?.toString() ?: "{}"
                     val tipsJson = json.optJSONArray("tips")?.toString() ?: "[]"
+
+                    // The backend only ever returns `locationName` for a pre-migration
+                    // legacy row (see utils/locationNotificationPayload.js on the
+                    // backend). For every location created after the privacy
+                    // migration it's absent, so the real display name is substituted
+                    // in here from this device's own LocationStore record — the
+                    // backend never learns it.
+                    val backendName = json.optString("locationName", "")
+                    val accountId = SecureStorage.get(applicationContext, PREFS_AUTH)
+                        .getString(KEY_ACTIVE_ACCOUNT, null)
+                    val localName = accountId
+                        ?.let { LocationStore.get(applicationContext, it, locationId)?.name }
+                        ?.takeIf { it.isNotBlank() }
+                    val locationName = backendName.takeIf { it.isNotBlank() } ?: localName ?: ""
+
+                    val title = if (locationName.isNotBlank()) {
+                        "You've arrived at $locationName"
+                    } else {
+                        json.optString("title", "You've arrived at your saved location")
+                    }
+                    val body = json.optString("body", "Tap for parenting tips")
 
                     storePendingNotification(
                         title, body, notificationType, locationId,

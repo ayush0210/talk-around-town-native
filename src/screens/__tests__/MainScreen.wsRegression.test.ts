@@ -59,7 +59,7 @@ describe('WebSocket start payload schema (frontend/backend contract)', () => {
 describe('unsupported-content modal is only shown for an explicit out_of_scope message', () => {
   it('the "Parenting Tips Only" alert only appears inside the out_of_scope message handler', () => {
     const outOfScopeBlockMatch = mainScreenSource.match(
-      /case 'out_of_scope': \{[\s\S]*?\n {10}\}\n/,
+      /case 'out_of_scope':[\s\S]*?\bbreak;/,
     );
     expect(outOfScopeBlockMatch).not.toBeNull();
     expect(outOfScopeBlockMatch![0]).toMatch(/Parenting Tips Only/);
@@ -107,5 +107,94 @@ describe('query is not contaminated by survey/personalization data before it is 
     expect(promptBuildMatch).not.toBeNull();
     const promptBuildBody = promptBuildMatch![1];
     expect(promptBuildBody).not.toMatch(/favorite|skill|supportNeed|survey/i);
+  });
+});
+
+// Regression guards for the reliability fixes added ahead of the moderated
+// usability session: a client-side timeout, a retryable error, cleanup, and
+// a stale-event guard, shared by both WS entry points (the main ask-bar
+// flow and the child-disambiguation-modal flow) via one `startCompanionAttempt`
+// function instead of two independently-maintained copies.
+describe('Companion WS lifecycle: shared entry point, timeout, retry, and stale-event guard', () => {
+  const startCompanionAttemptMatch = mainScreenSource.match(
+    /const startCompanionAttempt = \(params: \{[\s\S]*?\n {2}\};\n/,
+  );
+
+  it('startCompanionAttempt is defined exactly once', () => {
+    const occurrences = mainScreenSource.match(/const startCompanionAttempt = /g) || [];
+    expect(occurrences.length).toBe(1);
+  });
+
+  it('both WS entry points call the shared startCompanionAttempt instead of opening their own WebSocket', () => {
+    const callSites = mainScreenSource.match(/startCompanionAttempt\(\{/g) || [];
+    // One definition's own signature plus two call sites (main ask-bar flow,
+    // child-disambiguation-modal flow).
+    expect(callSites.length).toBe(2);
+    // Neither call site (nor anything outside the shared definition) should
+    // construct a second, independent `new WebSocket(...)` for this path —
+    // that's exactly the drift the pre-session review flagged.
+    const wsConstructorCount = (mainScreenSource.match(/new WebSocket\(/g) || []).length;
+    expect(wsConstructorCount).toBe(1);
+  });
+
+  it('defines a bounded client-side timeout for a Companion request', () => {
+    expect(mainScreenSource).toMatch(/COMPANION_WS_TIMEOUT_MS\s*=\s*\d+/);
+    expect(startCompanionAttemptMatch).not.toBeNull();
+    expect(startCompanionAttemptMatch![0]).toMatch(/setTimeout\(/);
+    expect(startCompanionAttemptMatch![0]).toMatch(/COMPANION_WS_TIMEOUT_MS/);
+  });
+
+  it('the timeout preserves tips already displayed instead of clearing them', () => {
+    const timeoutBlockMatch = mainScreenSource.match(
+      /timeoutHandle = setTimeout\(\(\) => \{([\s\S]*?)\}, COMPANION_WS_TIMEOUT_MS\);/,
+    );
+    expect(timeoutBlockMatch).not.toBeNull();
+    const timeoutBody = timeoutBlockMatch![1];
+    // When tips already arrived, it must soft-stop (no alert, nothing
+    // cleared) rather than route into the retry/error path.
+    expect(timeoutBody).toMatch(/if \(tipsReceived\)/);
+    expect(timeoutBody).not.toMatch(/setTips\(\[\]\)/);
+  });
+
+  it('offers a retryable "Try Again" action that re-invokes the same attempt', () => {
+    expect(mainScreenSource).toMatch(/const offerRetry = /);
+    const offerRetryMatch = mainScreenSource.match(
+      /const offerRetry = \([\s\S]*?\n {6}\};/,
+    );
+    expect(offerRetryMatch).not.toBeNull();
+    expect(offerRetryMatch![0]).toMatch(/Try Again/);
+    expect(offerRetryMatch![0]).toMatch(/startCompanionAttempt\(params\)/);
+  });
+
+  it('uses a generation counter to guard against stale events from a retried-over connection', () => {
+    expect(mainScreenSource).toMatch(/companionGenerationRef/);
+    expect(startCompanionAttemptMatch).not.toBeNull();
+    const body = startCompanionAttemptMatch![0];
+    expect(body).toMatch(/const isCurrent = \(\) => companionGenerationRef\.current === myGeneration/);
+    // Every guarded point (post-token-fetch, onopen, onmessage, onerror,
+    // onclose) must bail out when a newer attempt has superseded this one.
+    // An exact count (not just "at least N") so removing any single guard
+    // — not just all of them — fails this test.
+    expect(body.match(/if \(!isCurrent\(\)\) \{return;\}/g)?.length).toBe(5);
+  });
+
+  it('cleans up the client-side timeout and the socket on every settled outcome', () => {
+    expect(startCompanionAttemptMatch).not.toBeNull();
+    const body = startCompanionAttemptMatch![0];
+    expect(body).toMatch(/const settleOnce = /);
+    const settleOnceMatch = body.match(/const settleOnce = \([\s\S]*?\n {6}\};/);
+    expect(settleOnceMatch).not.toBeNull();
+    expect(settleOnceMatch![0]).toMatch(/clearClientTimeout\(\)/);
+    expect(settleOnceMatch![0]).toMatch(/closeWS\(\)/);
+  });
+
+  it('a raw disconnect with no tips received is no longer silent — it now offers retry too', () => {
+    expect(startCompanionAttemptMatch).not.toBeNull();
+    const oncloseMatch = startCompanionAttemptMatch![0].match(
+      /ws\.onclose = \(\) => \{([\s\S]*?)\n {6}\};/,
+    );
+    expect(oncloseMatch).not.toBeNull();
+    expect(oncloseMatch![1]).toMatch(/offerRetry\(/);
+    expect(oncloseMatch![1]).toMatch(/Connection Lost/);
   });
 });

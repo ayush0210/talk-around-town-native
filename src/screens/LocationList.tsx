@@ -12,106 +12,72 @@ import {
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import MapView, {Marker, PROVIDER_GOOGLE} from 'react-native-maps';
-import {RouteProp} from '@react-navigation/native';
 import {NativeStackNavigationProp} from '@react-navigation/native-stack';
 import {useFocusEffect} from '@react-navigation/native';
-import {Location, LocationDetail, SavedLocation} from '../types';
+import {SavedLocation} from '../types';
 import {AuthContext} from '../context/AuthContext';
-import {fetchWithAuth} from '../api/auth';
 import Spinner from 'react-native-loading-spinner-overlay';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
-import {BASE_URL} from '../config';
 import GeofenceService from '../services/GeofenceService';
+import LocationRepository from '../services/LocationRepository';
 import EditLocationModal from '../components/EditLocationModal';
 
-type RootStackParamList = {
-  LocationList: {
-    locations: Location[];
-    details: LocationDetail[];
-  };
-};
-
 type LocationListScreenProps = {
-  route: RouteProp<RootStackParamList, 'LocationList'>;
-  navigation: NativeStackNavigationProp<RootStackParamList, 'LocationList'>;
+  navigation: NativeStackNavigationProp<any>;
 };
 
+// "My Saved Locations" — view/edit/delete. All data comes from
+// LocationRepository (the native, encrypted, account-scoped local store);
+// nothing here is fetched from the backend, which never holds coordinates for
+// a location created after the privacy migration.
 const LocationListScreen: React.FC<LocationListScreenProps> = ({
-  route,
   navigation,
 }) => {
   const {userInfo} = useContext(AuthContext);
   const [selectedLocation, setSelectedLocation] = useState<number | null>(null);
-  const [locationsList, setLocationsList] = useState<Location[]>(
-    route.params?.locations || [],
-  );
-  const [locationDetails, setLocationDetails] = useState<LocationDetail[]>(
-    route.params?.details || [],
-  );
+  const [savedLocations, setSavedLocations] = useState<SavedLocation[]>([]);
   const [loading, setLoading] = useState(false);
   const [editingLocation, setEditingLocation] = useState<SavedLocation | null>(null);
   const [showEditModal, setShowEditModal] = useState(false);
 
-  console.log('Initial details from params:', route.params?.details);
-
-  // Function to fetch locations
-  const fetchLocations = async () => {
+  const fetchLocations = useCallback(async () => {
     try {
       setLoading(true);
-
-      console.log('Fetching locations...');
-
-      const response = await fetchWithAuth(`${BASE_URL}/endpoint/locations`, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${userInfo.access_token}`,
-        },
-      });
-
-      if (response.status === 200) {
-        const data = await response.json();
-        console.log('Locations response:', data);
-
-        // Check if ids are included in details
-        if (data.details && data.details.length > 0) {
-          console.log('First location ID:', data.details[0].id);
-        }
-
-        setLocationsList(data.locations);
-        setLocationDetails(data.details);
-
-        // Re-register native geofences to match the current saved-location set.
-        // syncAndRegister fetches /endpoint/geofence-sync (which includes lat/lng/type)
-        // and writes the geofence list to both platforms' native storage.
-        if (userInfo.access_token) {
-          GeofenceService.syncAndRegister(userInfo.access_token).catch(() => {});
-        }
-      } else {
-        console.error('Error fetching locations:', response.status);
-      }
+      const locations = await LocationRepository.getAll();
+      setSavedLocations(
+        locations.map(loc => ({
+          id: loc.id,
+          name: loc.name,
+          type: loc.category,
+          description: loc.description,
+          latitude: loc.lat,
+          longitude: loc.lng,
+        })),
+      );
+      // Re-register native geofences to match the current saved-location set
+      // (registerGeofences reads straight from the native store itself).
+      await GeofenceService.registerGeofences();
     } catch (error) {
-      console.error('Exception fetching locations:', error);
+      console.error('Failed to load saved locations:', error);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   // Refresh locations when screen comes into focus
   useFocusEffect(
     useCallback(() => {
       fetchLocations();
       return () => {};
-    }, [userInfo]),
+    }, [fetchLocations]),
   );
 
   const initialRegion =
-    locationsList.length > 0
+    savedLocations.length > 0
       ? {
-          latitude: locationsList[0].latitude,
-          longitude: locationsList[0].longitude,
+          latitude: savedLocations[0].latitude,
+          longitude: savedLocations[0].longitude,
           latitudeDelta: 0.0922,
           longitudeDelta: 0.0421,
         }
@@ -119,11 +85,12 @@ const LocationListScreen: React.FC<LocationListScreenProps> = ({
 
   const handleLocationPress = (index: number) => {
     setSelectedLocation(index);
-    if (mapRef.current) {
+    const target = savedLocations[index];
+    if (mapRef.current && target) {
       mapRef.current.animateToRegion(
         {
-          latitude: locationsList[index].latitude,
-          longitude: locationsList[index].longitude,
+          latitude: target.latitude,
+          longitude: target.longitude,
           latitudeDelta: 0.01,
           longitudeDelta: 0.01,
         },
@@ -133,90 +100,32 @@ const LocationListScreen: React.FC<LocationListScreenProps> = ({
   };
 
   const deleteLocation = async (index: number) => {
+    const target = savedLocations[index];
+    if (!target) {
+      Alert.alert('Error', 'Cannot delete: Missing location ID');
+      return;
+    }
+    if (!userInfo.access_token) {
+      Alert.alert('Error', 'You must be logged in to delete a location.');
+      return;
+    }
+
     try {
       setLoading(true);
+      await LocationRepository.remove(target.id, userInfo.access_token);
 
-      // Get the ID from locationDetails
-      const locationId = locationDetails[index]?.id;
+      const remaining = [...savedLocations];
+      remaining.splice(index, 1);
+      setSavedLocations(remaining);
 
-      console.log('Attempting to delete location:', {
-        index,
-        locationDetail: locationDetails[index],
-        locationId,
-      });
-
-      // Check if ID exists
-      if (locationId === undefined) {
-        Alert.alert('Error', 'Cannot delete: Missing location ID');
-        setLoading(false);
-        return;
+      if (selectedLocation === index) {
+        setSelectedLocation(null);
+      } else if (selectedLocation !== null && selectedLocation > index) {
+        setSelectedLocation(selectedLocation - 1);
       }
 
-      // Make the API call to delete the location
-      const response = await fetchWithAuth(
-        `${BASE_URL}/endpoint/deleteLocation`,
-        {
-          method: 'DELETE',
-          headers: {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${userInfo.access_token}`,
-          },
-          body: JSON.stringify({
-            id: locationId,
-          }),
-        },
-      );
-
-      console.log('Delete response status:', response.status);
-
-      let responseData = null;
-      try {
-        responseData = await response.json();
-        console.log('Delete response data:', responseData);
-      } catch (e) {
-        console.error('Could not parse response JSON:', e);
-      }
-
-      // Process response and update UI
-      if (response.status >= 200 && response.status < 300) {
-        // Update local state to remove the deleted location
-        const newLocations = [...locationsList];
-        newLocations.splice(index, 1);
-        setLocationsList(newLocations);
-
-        const newDetails = [...locationDetails];
-        newDetails.splice(index, 1);
-        setLocationDetails(newDetails);
-
-        // Reset selected location if needed
-        if (selectedLocation === index) {
-          setSelectedLocation(null);
-        } else if (selectedLocation !== null && selectedLocation > index) {
-          setSelectedLocation(selectedLocation - 1);
-        }
-
-        Alert.alert('Success', 'Location deleted successfully');
-
-        // Refresh the locations list to ensure it's up to date
-        fetchLocations();
-      } else {
-        // Construct a more detailed error message
-        let errorMessage = 'Failed to delete location';
-        if (responseData && responseData.error) {
-          errorMessage = `${responseData.error}`;
-          if (responseData.details) {
-            errorMessage += `\n\nDetails: ${responseData.details}`;
-          }
-          if (responseData.code) {
-            errorMessage += `\n\nCode: ${responseData.code}`;
-          }
-        }
-
-        Alert.alert('Error', errorMessage);
-      }
+      Alert.alert('Success', 'Location deleted successfully');
     } catch (error) {
-      console.error('Exception during deletion:', error);
       const errorMessage =
         error instanceof Error ? error.message : 'An unknown error occurred';
       Alert.alert('Error', `Failed to delete location: ${errorMessage}`);
@@ -228,21 +137,13 @@ const LocationListScreen: React.FC<LocationListScreenProps> = ({
   const mapRef = React.useRef<MapView>(null);
 
   const openEditModal = (index: number) => {
-    const item = locationsList[index];
-    const detail = locationDetails[index];
-    if (!item || !detail) {return;}
-    setEditingLocation({
-      id: detail.id,
-      name: detail.title,
-      type: detail.type,
-      description: detail.description,
-      latitude: item.latitude,
-      longitude: item.longitude,
-    });
+    const item = savedLocations[index];
+    if (!item) {return;}
+    setEditingLocation(item);
     setShowEditModal(true);
   };
 
-  const renderItem = ({item, index}: {item: any; index: number}) => (
+  const renderItem = ({item, index}: {item: SavedLocation; index: number}) => (
     <TouchableOpacity
       style={[
         styles.locationItem,
@@ -260,8 +161,7 @@ const LocationListScreen: React.FC<LocationListScreenProps> = ({
             styles.locationTitle,
             selectedLocation === index && styles.selectedText,
           ]}>
-          {locationDetails[index]?.title || `Location ${index + 1}`}
-          {/* {locationDetails[index]?.id ? ` (ID: ${locationDetails[index].id})` : ''} */}
+          {item.name || `Location ${index + 1}`}
         </Text>
         <View style={styles.spacer} />
         <TouchableOpacity
@@ -305,14 +205,7 @@ const LocationListScreen: React.FC<LocationListScreenProps> = ({
           styles.locationDescription,
           selectedLocation === index && styles.selectedText,
         ]}>
-        {locationDetails[index]?.description || 'No description available'}
-      </Text>
-      <Text
-        style={[
-          styles.coordinates,
-          selectedLocation === index && styles.selectedText,
-        ]}>
-        Lat: {item.latitude.toFixed(6)}, Long: {item.longitude.toFixed(6)}
+        {item.description || 'No description available'}
       </Text>
     </TouchableOpacity>
   );
@@ -351,28 +244,26 @@ const LocationListScreen: React.FC<LocationListScreenProps> = ({
           </TouchableOpacity>
 
           <Text style={styles.headerTitle}>
-            Saved Locations ({locationsList.length})
+            Saved Locations ({savedLocations.length})
           </Text>
         </View>
 
-        {initialRegion && locationsList.length > 0 ? (
+        {initialRegion && savedLocations.length > 0 ? (
           <View style={styles.mapContainer}>
             <MapView
               ref={mapRef}
               provider={PROVIDER_GOOGLE}
               style={styles.map}
               initialRegion={initialRegion}>
-              {locationsList.map((location, index) => (
+              {savedLocations.map((location, index) => (
                 <Marker
-                  key={index}
+                  key={location.id}
                   coordinate={{
                     latitude: location.latitude,
                     longitude: location.longitude,
                   }}
-                  title={
-                    locationDetails[index]?.title || `Location ${index + 1}`
-                  }
-                  description={locationDetails[index]?.description ?? undefined}
+                  title={location.name || `Location ${index + 1}`}
+                  description={location.description ?? undefined}
                   pinColor={selectedLocation === index ? '#007AFF' : '#FF3B30'}
                   onPress={() => setSelectedLocation(index)}
                 />
@@ -382,9 +273,9 @@ const LocationListScreen: React.FC<LocationListScreenProps> = ({
         ) : null}
 
         <FlatList
-          data={locationsList}
+          data={savedLocations}
           renderItem={renderItem}
-          keyExtractor={(_, index) => index.toString()}
+          keyExtractor={item => item.id}
           contentContainerStyle={styles.listContainer}
           style={styles.list}
           ListEmptyComponent={renderEmptyList}

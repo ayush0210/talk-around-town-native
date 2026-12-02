@@ -7,8 +7,15 @@ jest.mock('react-native', () => {
   const RN = jest.requireActual('react-native');
   RN.NativeModules.NativeGeofenceModule = {
     initialize: jest.fn(),
+    setActiveAccount: jest.fn(),
     saveAuthToken: jest.fn(),
     clearAuthToken: jest.fn(),
+    clearAccountData: jest.fn(async () => undefined),
+    saveLocation: jest.fn(async () => undefined),
+    reassignLocationId: jest.fn(async () => undefined),
+    updateLocationRecord: jest.fn(async () => undefined),
+    deleteLocationRecord: jest.fn(async () => undefined),
+    getAllLocations: jest.fn(async () => []),
     registerGeofences: jest.fn(async () => undefined),
     unregisterAllGeofences: jest.fn(async () => undefined),
     getRegisteredGeofenceIds: jest.fn(async () => []),
@@ -36,6 +43,11 @@ describe('GeofenceService — JS bridge to native geofencing', () => {
     expect(NativeMock.initialize).toHaveBeenCalledWith(BASE_URL);
   });
 
+  it('scopes native CRUD/registration to the active account on login', () => {
+    GeofenceService.setActiveAccount('42');
+    expect(NativeMock.setActiveAccount).toHaveBeenCalledWith('42');
+  });
+
   it('forwards the auth token to native storage on login', () => {
     GeofenceService.saveAuthToken('abc123');
     expect(NativeMock.saveAuthToken).toHaveBeenCalledWith('abc123');
@@ -46,18 +58,44 @@ describe('GeofenceService — JS bridge to native geofencing', () => {
     expect(NativeMock.clearAuthToken).toHaveBeenCalled();
   });
 
-  it('registers geofences for every saved location, unmodified', async () => {
-    const locations = [
-      {id: 1, name: 'Library', type: 'Library', lat: 1.1, lng: 2.2},
-      {id: 2, name: 'Park', type: 'Park', lat: 3.3, lng: 4.4},
-    ];
-    await GeofenceService.registerGeofences(locations);
-    expect(NativeMock.registerGeofences).toHaveBeenCalledWith(locations);
+  it('permanently deletes the account LocationStore on account deletion', async () => {
+    await GeofenceService.clearAccountData('42');
+    expect(NativeMock.clearAccountData).toHaveBeenCalledWith('42');
+  });
+
+  it('does not throw when clearAccountData rejects', async () => {
+    NativeMock.clearAccountData.mockRejectedValueOnce(new Error('native error'));
+    await expect(GeofenceService.clearAccountData('42')).resolves.toBeUndefined();
+  });
+
+  it('saveLocation/updateLocationRecord/deleteLocationRecord delegate straight to native with no coordinate transformation', async () => {
+    const record = {
+      id: '7', lat: 1.1, lng: 2.2, name: 'Library', category: 'Library',
+      description: null, radiusMeters: 100, pendingSync: false, createdAt: 123,
+    };
+    await GeofenceService.saveLocation(record);
+    expect(NativeMock.saveLocation).toHaveBeenCalledWith(record);
+
+    await GeofenceService.updateLocationRecord('7', {name: 'New name'});
+    expect(NativeMock.updateLocationRecord).toHaveBeenCalledWith('7', {name: 'New name'});
+
+    await GeofenceService.deleteLocationRecord('7');
+    expect(NativeMock.deleteLocationRecord).toHaveBeenCalledWith('7');
+  });
+
+  it('getAllLocations returns [] rather than throwing when native rejects', async () => {
+    NativeMock.getAllLocations.mockRejectedValueOnce(new Error('native error'));
+    await expect(GeofenceService.getAllLocations()).resolves.toEqual([]);
+  });
+
+  it('registerGeofences takes no arguments — the native layer reads its own local store', async () => {
+    await GeofenceService.registerGeofences();
+    expect(NativeMock.registerGeofences).toHaveBeenCalledWith();
   });
 
   it('does not throw when the native registration call rejects', async () => {
     NativeMock.registerGeofences.mockRejectedValueOnce(new Error('native error'));
-    await expect(GeofenceService.registerGeofences([])).resolves.toBeUndefined();
+    await expect(GeofenceService.registerGeofences()).resolves.toBeUndefined();
   });
 
   it('passes a pending notification straight through from native, tips left as a JSON string', async () => {

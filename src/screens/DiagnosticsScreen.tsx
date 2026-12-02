@@ -23,8 +23,8 @@ import {useNavigation} from '@react-navigation/native';
 import {AuthContext, AuthContextType} from '../context/AuthContext';
 import DLogger from '../diagnostics/DiagnosticsLogger';
 import type {DiagEvent, DiagState} from '../diagnostics/DiagnosticsLogger';
-import {BASE_URL} from '../config';
 import GeofenceService from '../services/GeofenceService';
+import LocationRepository from '../services/LocationRepository';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -152,8 +152,6 @@ const DiagnosticsScreen: React.FC = () => {
   const [nativeGeofenceEvents, setNativeGeofenceEvents] = useState<any[]>([]);
   const [registeredGeofenceIds, setRegisteredGeofenceIds] = useState<string[]>([]);
 
-  const [testNotifStatus, setTestNotifStatus] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle');
-  const [testNotifResult, setTestNotifResult] = useState('');
   const [testLocStatus, setTestLocStatus] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle');
   const [testLocResult, setTestLocResult] = useState('');
 
@@ -334,40 +332,17 @@ const DiagnosticsScreen: React.FC = () => {
     loadAll();
   }, [loadAll, userInfo?.id]);
 
-  // ── Test Notification ────────────────────────────────────────────────────
-
-  const runTestNotification = async () => {
-    if (!userInfo?.access_token) {return;}
-    setTestNotifStatus('loading');
-    setTestNotifResult('');
-    DLogger.log('DIAG_TEST_NOTIF_START', {}, true);
-
-    try {
-      const res = await fetch(`${BASE_URL}/endpoint/test-notification`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${userInfo.access_token}`,
-        },
-      });
-      const body = await res.json();
-      const ok = res.ok && body.success;
-      DLogger.log(
-        ok ? 'DIAG_TEST_NOTIF_SUCCESS' : 'DIAG_TEST_NOTIF_FAIL',
-        {httpStatus: res.status, body},
-        true,
-      );
-      setTestNotifStatus(ok ? 'ok' : 'error');
-      setTestNotifResult(JSON.stringify(body, null, 2));
-    } catch (e: any) {
-      DLogger.log('DIAG_TEST_NOTIF_ERROR', {error: String(e?.message)}, true);
-      setTestNotifStatus('error');
-      setTestNotifResult(String(e?.message ?? e));
-    }
-  };
-
   // ── Test Location Check ──────────────────────────────────────────────────
 
+  // Privacy note: this diagnostic never sends the device's live GPS position,
+  // or any saved location's coordinates, to the backend. The nearest-saved-
+  // location match runs entirely on-device against LocationRepository (the
+  // same local store the native geofence layer itself reads from); only the
+  // matched location's opaque id is ever used in a network call
+  // (triggerTestGeofence → POST /endpoint/geofence-enter, same as a real
+  // geofence entry). `DIAG_TEST_LOC_ACQUIRED` is logged locally only
+  // (critical=false) so raw coordinates never reach the diagnostics-log
+  // endpoint either.
   const runTestLocationCheck = async () => {
     if (!userInfo?.access_token) {return;}
     setTestLocStatus('loading');
@@ -384,107 +359,39 @@ const DiagnosticsScreen: React.FC = () => {
       );
 
       const {latitude, longitude, accuracy} = position.coords;
-      DLogger.log('DIAG_TEST_LOC_ACQUIRED', {latitude, longitude, accuracy}, true);
+      DLogger.log('DIAG_TEST_LOC_ACQUIRED', {hasFix: true, accuracy}, false);
 
-      if (Platform.OS === 'android') {
-        const syncRes = await fetch(`${BASE_URL}/endpoint/geofence-sync`, {
-          method: 'GET',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${userInfo.access_token}`,
-          },
-        });
-        const syncBody = await syncRes.json();
-        const locations = Array.isArray(syncBody.locations) ? syncBody.locations : [];
-        const nearby = locations
-          .map((loc: any) => ({
-            ...loc,
-            distanceKm: distanceKm(
-              latitude,
-              longitude,
-              parseFloat(loc.lat),
-              parseFloat(loc.lng),
-            ),
-          }))
-          .filter((loc: any) => Number.isFinite(loc.distanceKm))
-          .sort((a: any, b: any) => a.distanceKm - b.distanceKm)[0];
+      const saved = await LocationRepository.getAll();
+      const nearby = saved
+        .map(loc => ({
+          ...loc,
+          distanceKm: distanceKm(latitude, longitude, loc.lat, loc.lng),
+        }))
+        .filter(loc => Number.isFinite(loc.distanceKm))
+        .sort((a, b) => a.distanceKm - b.distanceKm)[0];
 
-        if (!syncRes.ok) {
-          DLogger.log('DIAG_TEST_LOC_SYNC_ERROR', {httpStatus: syncRes.status}, true);
-          setTestLocStatus('error');
-          setTestLocResult(JSON.stringify({request: {latitude, longitude, accuracy}, response: syncBody}, null, 2));
-          return;
-        }
-
-        if (!nearby || nearby.distanceKm >= 0.1) {
-          const body = {
-            status: 'out_of_range',
-            message: 'Not in range of any saved geofence',
-            nearest: nearby
-              ? {id: nearby.id, name: nearby.name, distanceMeters: Math.round(nearby.distanceKm * 1000)}
-              : null,
-          };
-          DLogger.log('DIAG_TEST_LOC_RESPONSE', {
-            httpStatus: 200,
-            status: body.status,
-            location: nearby?.name,
-          }, true);
-          setTestLocStatus('ok');
-          setTestLocResult(JSON.stringify({request: {latitude, longitude, accuracy}, response: body}, null, 2));
-          return;
-        }
-
-        const idempotencyKey = await GeofenceService.triggerTestGeofence(nearby.id);
+      if (!nearby || nearby.distanceKm >= 0.1) {
         const body = {
-          status: 'queued_native_worker',
-          location: nearby.name,
-          locationId: nearby.id,
-          distanceMeters: Math.round(nearby.distanceKm * 1000),
-          idempotencyKey,
+          status: 'out_of_range',
+          message: 'Not in range of any saved location',
+          nearestDistanceMeters: nearby ? Math.round(nearby.distanceKm * 1000) : null,
         };
-        DLogger.log('DIAG_TEST_LOC_RESPONSE', {
-          httpStatus: 200,
-          status: body.status,
-          location: body.location,
-        }, true);
+        DLogger.log('DIAG_TEST_LOC_RESPONSE', {status: body.status}, true);
         setTestLocStatus('ok');
-        setTestLocResult(JSON.stringify({request: {latitude, longitude, accuracy}, response: body}, null, 2));
+        setTestLocResult(JSON.stringify({request: {accuracy}, response: body}, null, 2));
         return;
       }
 
-      let contentPreferences: string[] = [];
-      try {
-        const raw = await AsyncStorage.getItem('contentPreferences');
-        if (raw) {contentPreferences = JSON.parse(raw);}
-      } catch (_) {}
-
-      const res = await fetch(`${BASE_URL}/endpoint`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${userInfo.access_token}`,
-        },
-        body: JSON.stringify({
-          latitude,
-          longitude,
-          contentPreferences,
-        }),
-      });
-
-      const body = await res.json();
-      DLogger.log('DIAG_TEST_LOC_RESPONSE', {
-        httpStatus: res.status,
-        status: body.status,
-        location: body.location,
-      }, true);
-      setTestLocStatus(res.ok ? 'ok' : 'error');
-      setTestLocResult(
-        JSON.stringify(
-          {request: {latitude, longitude, accuracy, contentPreferences}, response: body},
-          null,
-          2,
-        ),
-      );
+      const idempotencyKey = await GeofenceService.triggerTestGeofence(nearby.id);
+      const body = {
+        status: idempotencyKey ? 'queued_native_worker' : 'not_supported_on_platform',
+        locationId: nearby.id,
+        distanceMeters: Math.round(nearby.distanceKm * 1000),
+        idempotencyKey,
+      };
+      DLogger.log('DIAG_TEST_LOC_RESPONSE', {status: body.status}, true);
+      setTestLocStatus('ok');
+      setTestLocResult(JSON.stringify({request: {accuracy}, response: body}, null, 2));
     } catch (e: any) {
       DLogger.log('DIAG_TEST_LOC_ERROR', {error: String(e?.message)}, true);
       setTestLocStatus('error');
@@ -609,28 +516,6 @@ const DiagnosticsScreen: React.FC = () => {
         {/* ── Actions Section ─────────────────────────────────────────────── */}
         <Text style={styles.sectionTitle}>Manual Tests</Text>
         <View style={styles.card}>
-          {/* Test Notification */}
-          <TouchableOpacity
-            style={[styles.actionBtn, testNotifStatus === 'loading' && styles.actionBtnDisabled]}
-            onPress={runTestNotification}
-            disabled={testNotifStatus === 'loading' || !userInfo?.access_token}>
-            {testNotifStatus === 'loading' ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <Text style={styles.actionBtnText}>Test Notification (backend → FCM)</Text>
-            )}
-          </TouchableOpacity>
-          {testNotifStatus !== 'idle' && testNotifStatus !== 'loading' && (
-            <View style={[styles.resultBox, {borderColor: testNotifStatus === 'ok' ? '#16a34a' : '#dc2626'}]}>
-              <Text style={[styles.resultTitle, {color: testNotifStatus === 'ok' ? '#16a34a' : '#dc2626'}]}>
-                {testNotifStatus === 'ok' ? '✓ FCM send succeeded' : '✗ FCM send failed'}
-              </Text>
-              <Text style={styles.resultBody}>{testNotifResult}</Text>
-            </View>
-          )}
-
-          <View style={styles.divider} />
-
           {/* Test Location Check */}
           <TouchableOpacity
             style={[styles.actionBtn, styles.actionBtnSecondary, testLocStatus === 'loading' && styles.actionBtnDisabled]}

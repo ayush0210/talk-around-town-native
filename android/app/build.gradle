@@ -138,14 +138,16 @@ dependencies {
     implementation("com.facebook.react:react-android")
     // implementation project(':@react-native-voice_voice')
     implementation project(':react-native-push-notification')
-    // implementation platform('com.google.firebase:firebase-bom:33.5.1')
-    implementation(platform("com.google.firebase:firebase-bom:33.0.0"))
-    implementation 'com.google.firebase:firebase-analytics:17.3.0' // check this version
 
     // Native geofencing (GeofencingClient)
     implementation 'com.google.android.gms:play-services-location:21.3.0'
     // WorkManager for reliable background work after geofence events
     implementation 'androidx.work:work-runtime-ktx:2.9.1'
+    // Encrypted, Keystore-backed SharedPreferences for the on-device saved-location
+    // store (LocationStore.kt) — coordinates must never be persisted in plaintext.
+    // 1.1.0-alpha06 (not the older 1.0.0) fixes a MasterKey/Keystore invalidation bug
+    // seen on some Android 11 devices after a biometric/lock-screen change.
+    implementation 'androidx.security:security-crypto:1.1.0-alpha06'
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")

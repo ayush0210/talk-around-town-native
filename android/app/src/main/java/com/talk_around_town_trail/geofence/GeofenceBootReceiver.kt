@@ -8,19 +8,26 @@ import android.os.Build
 import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationServices
-import org.json.JSONArray
 
 /**
  * Re-registers geofences after device reboot.
  *
  * Android clears all registered geofences on reboot. This receiver fires on
- * ACTION_BOOT_COMPLETED and restores them from the SharedPreferences cache that
- * NativeGeofenceModule writes whenever registerGeofences() is called from JS.
+ * ACTION_BOOT_COMPLETED and restores them from the encrypted, account-scoped
+ * LocationStore (the same local source of truth NativeGeofenceModule's CRUD
+ * methods and registerGeofences() use) — never from a network call.
  *
- * No network call is needed here — we reconstruct purely from the local cache.
- * If the cache is stale the next JS app startup will call registerGeofences() again.
+ * This receiver is not direct-boot-aware, so Android defers its
+ * ACTION_BOOT_COMPLETED delivery until after the device's first unlock post-
+ * reboot — by the time this runs, the Keystore-backed encrypted store is already
+ * readable (see SecureStorage's key-accessibility comment). If the store is
+ * stale or empty the next JS app startup will call registerGeofences() again.
  */
 class GeofenceBootReceiver : BroadcastReceiver() {
+
+    companion object {
+        private const val MAX_OS_GEOFENCES = 100
+    }
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
@@ -28,34 +35,29 @@ class GeofenceBootReceiver : BroadcastReceiver() {
 
         GeofenceDiagStore.log(context, "BOOT_RECEIVER_FIRED")
 
-        val prefs = context.getSharedPreferences(GeofenceWorker.PREFS_AUTH, Context.MODE_PRIVATE)
+        val prefs = SecureStorage.get(context, GeofenceWorker.PREFS_AUTH)
         val token = prefs.getString(GeofenceWorker.KEY_AUTH_TOKEN, null)
-        if (token == null) {
+        val accountId = prefs.getString(GeofenceWorker.KEY_ACTIVE_ACCOUNT, null)
+        if (token == null || accountId == null) {
             GeofenceDiagStore.log(context, "BOOT_NO_TOKEN_SKIP")
             return
         }
 
-        val cached = prefs.getString("geofence_locations", null) ?: run {
-            GeofenceDiagStore.log(context, "BOOT_NO_CACHED_LOCATIONS")
-            return
-        }
-
         try {
-            val arr = JSONArray(cached)
-            if (arr.length() == 0) return
+            val records = LocationStore.getAll(context, accountId)
+            if (records.isEmpty()) {
+                GeofenceDiagStore.log(context, "BOOT_NO_CACHED_LOCATIONS")
+                return
+            }
 
-            val geofences = buildList {
-                for (i in 0 until arr.length()) {
-                    val loc = arr.getJSONObject(i)
-                    add(
-                        Geofence.Builder()
-                            .setRequestId(loc.getString("id"))
-                            .setCircularRegion(loc.getDouble("lat"), loc.getDouble("lng"), 100f)
-                            .setExpirationDuration(Geofence.NEVER_EXPIRE)
-                            .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER)
-                            .build()
-                    )
-                }
+            val toRestore = records.sortedByDescending { it.createdAt }.take(MAX_OS_GEOFENCES)
+            val geofences = toRestore.map { record ->
+                Geofence.Builder()
+                    .setRequestId(record.id)
+                    .setCircularRegion(record.lat, record.lng, record.radiusMeters)
+                    .setExpirationDuration(Geofence.NEVER_EXPIRE)
+                    .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER)
+                    .build()
             }
 
             val request = GeofencingRequest.Builder()
@@ -75,7 +77,7 @@ class GeofenceBootReceiver : BroadcastReceiver() {
                 }
         } catch (e: Exception) {
             GeofenceDiagStore.log(context, "BOOT_EXCEPTION",
-                mapOf("error" to (e.message ?: "unknown")))
+                mapOf("error" to (e.javaClass.simpleName)))
         }
     }
 

@@ -62,6 +62,7 @@ import {ACTIVITY_CATEGORIES, ALL_ACTIVITIES} from '../data/activities';
 import {LOCATION_TYPES} from '../data/locationTypes';
 import {LocationDetail} from '../types';
 import {normalizeDescriptionInput} from '../utils/locationFormUtils';
+import LocationRepository, {DuplicateLocationError} from '../services/LocationRepository';
 import PersonalizationScreen from './PersonalizationScreen';
 import QuarterlyReviewCard from '../components/Personalization/QuarterlyReviewCard';
 import {
@@ -212,41 +213,33 @@ const MapViewModal = React.memo(function MapViewModal({
   ]);
 
   const saveLocation = useCallback(async () => {
-    if (!newLocation) {return;}
+    if (!newLocation || !selectedOption) {return;}
     try {
-      const res = await fetchWithAuth(
-        `${API_ENDPOINTS.BASE_URL}${API_ENDPOINTS.ADD_LOCATION}`,
+      // Coordinates, name, and description never leave this device — only the
+      // category is sent to the backend (to mint the opaque id geofence-enter
+      // cooldown bookkeeping needs). The 100m duplicate check now runs
+      // on-device inside LocationRepository.create against the local store,
+      // since the backend no longer holds coordinates to compare against.
+      await LocationRepository.create(
         {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            latitude: newLocation.latitude,
-            longitude: newLocation.longitude,
-            name: name.trim(),
-            description: normalizeDescriptionInput(description),
-            type: selectedOption,
-          }),
+          lat: newLocation.latitude,
+          lng: newLocation.longitude,
+          name: name.trim(),
+          category: selectedOption,
+          description: normalizeDescriptionInput(description),
         },
+        token,
       );
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        const isDuplicate = body.error?.toLowerCase().includes('already exists');
-        Alert.alert(
-          isDuplicate ? 'Duplicate Location' : 'Error',
-          body.message || body.error || 'Failed to add location. Please try again.',
-        );
-        return;
-      }
 
       await onRefresh();
       Alert.alert('Success', 'Location added successfully!');
       reset();
       onClose();
     } catch (e) {
+      if (e instanceof DuplicateLocationError) {
+        Alert.alert('Duplicate Location', e.message);
+        return;
+      }
       console.error('addLocation error:', e);
       Alert.alert('Error', 'Failed to add location. Please try again.');
     }
@@ -1061,6 +1054,34 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
     });
   }, [loadFromCache, saveToCache]);
 
+  // Rebuilds the display-only `locations`/`details` arrays from the native,
+  // encrypted LocationStore (via LocationRepository) — never from the network.
+  const refreshLocationsFromRepository = useCallback(async () => {
+    try {
+      const saved = await LocationRepository.getAll();
+      const pinColors = ['red', 'green', 'blue'];
+      setLocations(
+        saved.map(loc => ({
+          latitude: loc.lat,
+          longitude: loc.lng,
+          latitudeDelta: LOCATION_CONFIG.DELTAS.LATITUDE,
+          longitudeDelta: LOCATION_CONFIG.DELTAS.LONGITUDE,
+        })),
+      );
+      setDetails(
+        saved.map((loc, i) => ({
+          id: loc.id,
+          title: loc.name,
+          type: loc.category,
+          description: loc.description,
+          pinColor: pinColors[i % pinColors.length],
+        })),
+      );
+    } catch (e) {
+      console.warn('Failed to load saved locations from local store:', e);
+    }
+  }, []);
+
   // Background refresh
   const refreshDataInBackground = useCallback(async () => {
     if (!userInfo?.access_token) {
@@ -1070,30 +1091,10 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
     }
 
     try {
-      // Locations
-      const locationsResponse = await fetchWithAuth(
-        `${API_ENDPOINTS.BASE_URL}${API_ENDPOINTS.LOCATIONS}`,
-        {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${userInfo.access_token}`,
-          },
-        },
-      );
-
-      if (locationsResponse.ok) {
-        const data = await locationsResponse.json();
-        if (Array.isArray(data.locations) && Array.isArray(data.details)) {
-          setLocations(data.locations);
-          setDetails(data.details);
-          await saveToCache(LOCATION_CONFIG.CACHE_KEYS.USER_LOCATIONS, {
-            locations: data.locations,
-            details: data.details,
-          });
-        }
-      }
+      // Locations — read from the native, encrypted, account-scoped store.
+      // Never fetched from the backend: coordinates/name/description for a
+      // saved location live only on this device (see LocationRepository.ts).
+      await refreshLocationsFromRepository();
 
       // Children
       const childrenResponse = await fetchWithAuth(
@@ -1134,7 +1135,7 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
     } finally {
       setBackgroundLoading(false);
     }
-  }, [userInfo, saveToCache]);
+  }, [userInfo, saveToCache, refreshLocationsFromRepository]);
 
   // Refresh locations whenever the screen comes into focus (e.g. after returning from LocationList)
   useFocusEffect(
@@ -1148,14 +1149,11 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
     let mounted = true;
     (async () => {
       try {
-        // Cached first
-        const cachedLocs = await loadFromCache(
-          LOCATION_CONFIG.CACHE_KEYS.USER_LOCATIONS,
-        );
-        if (cachedLocs) {
-          setLocations(cachedLocs.locations || []);
-          setDetails(cachedLocs.details || []);
-        }
+        // Saved locations come straight from the native, encrypted local
+        // store — it's already fast and durable, so there's no separate
+        // AsyncStorage pre-cache layer needed here the way there is for
+        // children/preferences below (those still come from the network).
+        await refreshLocationsFromRepository();
         const cachedKids = await loadFromCache(
           LOCATION_CONFIG.CACHE_KEYS.CHILDREN_INFO,
         );
@@ -1202,7 +1200,7 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
         currentSound.current = null;
       }
     };
-  }, [getQuickLocation, loadFromCache, refreshDataInBackground]);
+  }, [getQuickLocation, loadFromCache, refreshDataInBackground, refreshLocationsFromRepository]);
 
   // Keep ref in sync so closures always see the latest value
   useEffect(() => {
@@ -1348,6 +1346,267 @@ const MainScreen: React.FC<Props> = ({navigation}) => {
       unsubscribe();
     };
   }, []);
+
+  // ── Companion WS lifecycle: shared by both entry points ──────────────
+  // (the main ask-bar flow and the child-disambiguation-modal flow) so
+  // timeout/cleanup/retry logic lives in exactly one place instead of
+  // drifting between two copies.
+  //
+  // `companionGenerationRef` is bumped on every new attempt (the first ask
+  // AND every explicit "Try Again" retry). Each attempt's WS callbacks
+  // capture the generation they were opened under and check it's still the
+  // current one before touching state — this is what stops a message from
+  // an old, already-retried-over connection (a straggler that arrives after
+  // we've given up on it) from mutating state for a newer attempt.
+  const companionGenerationRef = useRef(0);
+  const COMPANION_WS_TIMEOUT_MS = 20000;
+
+  const presentCompanionAlert = (
+    modalShown: boolean,
+    showAlert: () => void,
+  ) => {
+    if (modalShown && Platform.OS === 'ios') {
+      pendingAlertRef.current = showAlert;
+      setShowTipsModal(false);
+    } else {
+      if (modalShown) {setShowTipsModal(false);}
+      showAlert();
+    }
+  };
+
+  const startCompanionAttempt = (params: {
+    prompt: string;
+    childId: number | null;
+    deferModalUntilFirstTip: boolean;
+    outOfScopeMessage: string;
+  }) => {
+    const myGeneration = ++companionGenerationRef.current;
+    const isCurrent = () => companionGenerationRef.current === myGeneration;
+
+    (async () => {
+      let token: string;
+      try {
+        token = await getValidToken();
+      } catch {
+        if (isCurrent()) {
+          Alert.alert('Session Expired', 'Please sign in again.');
+          setIsAssistantLoading(false);
+        }
+        return;
+      }
+      if (!isCurrent()) {return;}
+
+      let tipsReceived = false;
+      let modalShown = !params.deferModalUntilFirstTip;
+      let openedAt: number | null = null;
+      let settled = false;
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+
+      const clearClientTimeout = () => {
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle);
+          timeoutHandle = null;
+        }
+      };
+      const openModalIfNeeded = () => {
+        if (!modalShown) {
+          modalShown = true;
+          pendingAlertRef.current = null;
+          setShowTipsModal(true);
+        }
+      };
+      // "Settle" exactly once per attempt — a clean 'done'/'error' message
+      // closes the socket itself, which then also fires onclose; `settled`
+      // stops onclose's own fallback handling from running a second time
+      // (and e.g. showing a second alert) for the same attempt.
+      const settleOnce = (fn: () => void) => {
+        if (settled || !isCurrent()) {return;}
+        settled = true;
+        clearClientTimeout();
+        closeWS();
+        setIsAssistantLoading(false);
+        fn();
+      };
+      const offerRetry = (title: string, message: string) => {
+        presentCompanionAlert(modalShown, () =>
+          Alert.alert(title, message, [
+            {text: 'Cancel', style: 'cancel'},
+            {text: 'Try Again', onPress: () => startCompanionAttempt(params)},
+          ]),
+        );
+      };
+
+      setStreamError(null);
+      setIsAssistantLoading(true);
+      setTips([]);
+      if (!params.deferModalUntilFirstTip) {
+        pendingAlertRef.current = null;
+        setShowTipsModal(true);
+      }
+
+      const wsUrl = `${
+        API_ENDPOINTS.WS_BASE_URL
+      }/ws/personalization?token=${encodeURIComponent(token)}`;
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+      setIsStreaming(true);
+
+      timeoutHandle = setTimeout(() => {
+        if (tipsReceived) {
+          // Partial results are already visible — soft-stop like a normal
+          // 'done' rather than wiping what the user can already see.
+          settleOnce(() => {});
+        } else {
+          settleOnce(() =>
+            offerRetry(
+              'Taking Longer Than Usual',
+              'This is taking longer than expected. You can try again, or check back in a moment.',
+            ),
+          );
+        }
+      }, COMPANION_WS_TIMEOUT_MS);
+
+      ws.onopen = () => {
+        if (!isCurrent()) {return;}
+        openedAt = Date.now();
+        // First message must be {type:'start', ...} — see backend's
+        // index.js wss.on('connection', ...) for the fields it destructures.
+        const startPayload = {
+          type: 'start',
+          prompt: params.prompt,
+          contentPreferences,
+          generateMode: 'hybrid',
+          childId: params.childId,
+        };
+        ws.send(JSON.stringify(startPayload));
+      };
+
+      ws.onmessage = evt => {
+        if (!isCurrent()) {return;}
+        const messageTime = Date.now();
+        let msg: any;
+        try {
+          msg = JSON.parse(String(evt.data));
+        } catch {
+          return;
+        }
+
+        switch (msg.type) {
+          case 'start':
+          case 'phase':
+            break;
+
+          case 'out_of_scope':
+            settleOnce(() => {
+              presentCompanionAlert(modalShown, () =>
+                Alert.alert(
+                  'Parenting Tips Only',
+                  params.outOfScopeMessage,
+                  [
+                    {
+                      text: 'View Activities',
+                      onPress: () => setShowActivitiesModal(true),
+                    },
+                    {text: 'Got it', style: 'cancel'},
+                  ],
+                ),
+              );
+            });
+            break;
+
+          case 'tip': {
+            if (openedAt) {console.log('messageTime,', messageTime - openedAt);}
+            tipsReceived = true;
+            openModalIfNeeded();
+            const t: Tip = msg.data;
+            setTips(prev => {
+              const next = [...prev, t];
+              tipLookupRef.current = new Map(next.map((x: Tip) => [x.id, x]));
+              return next;
+            });
+            break;
+          }
+
+          case 'batch': {
+            tipsReceived = true;
+            openModalIfNeeded();
+            const items: Tip[] = msg.items || [];
+            setTips(prev => {
+              const next = [...prev, ...items];
+              tipLookupRef.current = new Map(next.map((x: Tip) => [x.id, x]));
+              return next;
+            });
+            break;
+          }
+
+          case 'error':
+            settleOnce(() => {
+              if (tipsReceived) {return;} // keep what's already visible
+              offerRetry(
+                'Error',
+                msg.message === 'Unauthorized'
+                  ? 'Your session has expired. Please sign in again.'
+                  : 'Failed to load tips. Please try again.',
+              );
+            });
+            break;
+
+          case 'done':
+            settleOnce(() => {
+              if (!tipsReceived) {
+                Keyboard.dismiss();
+                presentCompanionAlert(modalShown, () =>
+                  Alert.alert(
+                    'No Tips Found',
+                    'Try asking about reading, science exploration, social skills, or language activities.',
+                    [{text: 'OK', style: 'cancel'}],
+                  ),
+                );
+              } else {
+                // Sort so tips matching selected content preferences appear first
+                setTips(prev => {
+                  if (prev.length <= 1 || !contentPreferences.length) {return prev;}
+                  return [...prev].sort((a, b) => {
+                    const aMatch = (a.categories || []).some(c => contentPreferences.includes(c)) ? 0 : 1;
+                    const bMatch = (b.categories || []).some(c => contentPreferences.includes(c)) ? 0 : 1;
+                    return aMatch - bMatch;
+                  });
+                });
+              }
+            });
+            break;
+
+          default:
+            break;
+        }
+      };
+
+      ws.onerror = () => {
+        if (!isCurrent()) {return;}
+        setStreamError('Connection error');
+        // Do NOT settle here — on Android ws.close() can fire onerror
+        // before onclose, which would wipe visible tips. onclose (below)
+        // is where this attempt actually gets settled.
+      };
+
+      ws.onclose = () => {
+        if (!isCurrent()) {return;}
+        setIsStreaming(false);
+        // A disconnect that wasn't already settled by a 'done'/'error'
+        // message or the client timeout above — e.g. a raw network drop.
+        // Previously this was silent (the modal just closed with no
+        // feedback); now it gets the same retry affordance.
+        settleOnce(() => {
+          if (!tipsReceived) {
+            offerRetry(
+              'Connection Lost',
+              'The connection was lost before any tips arrived. Please try again.',
+            );
+          }
+        });
+      };
+    })();
+  };
 
   const enqueueAIReaction = useCallback(
     async (
@@ -1965,368 +2224,14 @@ Try asking about one of these topics!`;
     // child active for a session that isn't about them.
     setActiveChildId(personalizationChildId ?? null);
 
-    console.log('Setting isAssistantLoading=true before starting WebSocket');
-    setIsAssistantLoading(true);
-    setTips([]);
-    setStreamError(null);
-
-    // ── NEW: open the WS and stream tips ─────────────────────────────────
-    try {
-      // Refresh the token if it has expired or is about to expire.
-      let token: string;
-      try {
-        token = await getValidToken();
-      } catch {
-        Alert.alert('Session Expired', 'Please sign in again.');
-        return;
-      }
-
-      let openedAt: number | null = null;
-      const wsUrl = `${
-        API_ENDPOINTS.WS_BASE_URL
-      }/ws/personalization?token=${encodeURIComponent(token)}`;
-
-      const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
-      setIsStreaming(true);
-
-      // Clear any stale pending alert before opening modal
-      pendingAlertRef.current = null;
-      // open modal early so user sees tips appear
-      setShowTipsModal(true);
-      let tipsReceived = false;
-
-      ws.onopen = () => {
-        openedAt = Date.now();
-        console.log('[RN] WS OPEN');
-        // First message must be {type:'start', ...}
-        const startPayload = {
-          type: 'start',
-          prompt,
-          contentPreferences,
-          generateMode: 'hybrid', // same behavior as REST
-          childId: personalizationChildId,
-        };
-        ws.send(JSON.stringify(startPayload));
-      };
-
-      ws.onmessage = evt => {
-        const messageTime = Date.now();
-        let msg: any;
-        try {
-          msg = JSON.parse(String(evt.data));
-        } catch {
-          return;
-        }
-
-        switch (msg.type) {
-          case 'start':
-            // could show a "personalizing…" banner if you want
-            break;
-
-          case 'phase':
-            // phases like 'openai:starting', 'openai:streaming'
-            break;
-
-          case 'out_of_scope': {
-            closeWS();
-            setIsAssistantLoading(false);
-            const childName = userChildren[0]?.nickname || 'Jesse';
-            const showOutOfScopeAlert = () => Alert.alert(
-              'Parenting Tips Only',
-              `ENACT only provides parenting tips for children ages 0–5.\n\nTry asking:\n• "Tips for ${childName} at the park"\n• "Tips for bath time"\n• "Tips for reading together"`,
-              [
-                {text: 'View Activities', onPress: () => setShowActivitiesModal(true)},
-                {text: 'Got it', style: 'cancel'},
-              ],
-            );
-            if (Platform.OS === 'ios') {
-              pendingAlertRef.current = showOutOfScopeAlert;
-              setShowTipsModal(false);
-            } else {
-              setShowTipsModal(false);
-              showOutOfScopeAlert();
-            }
-            break;
-          }
-
-          case 'tip': {
-            console.log('messageTime,', messageTime - openedAt!);
-            tipsReceived = true;
-            const t: Tip = msg.data;
-            setTips(prev => {
-              const next = [...prev, t];
-              tipLookupRef.current = new Map(next.map((x: Tip) => [x.id, x]));
-              return next;
-            });
-            break;
-          }
-
-          case 'batch': {
-            tipsReceived = true;
-            const items: Tip[] = msg.items || [];
-            setTips(prev => {
-              const next = [...prev, ...items];
-              tipLookupRef.current = new Map(next.map((x: Tip) => [x.id, x]));
-              return next;
-            });
-            break;
-          }
-
-          case 'error':
-            closeWS();
-            setIsAssistantLoading(false);
-            if (!tipsReceived) {
-              setShowTipsModal(false);
-              Alert.alert(
-                'Error',
-                msg.message === 'Unauthorized'
-                  ? 'Your session has expired. Please sign in again.'
-                  : 'Failed to load tips. Please try again.',
-                [{text: 'OK', style: 'cancel'}],
-              );
-            }
-            break;
-
-          case 'done':
-            closeWS();
-            setIsAssistantLoading(false);
-            if (!tipsReceived) {
-              Keyboard.dismiss();
-              setShowTipsModal(false);
-              Alert.alert(
-                'No Tips Found',
-                'Try asking about reading, science exploration, social skills, or language activities.',
-                [{text: 'OK', style: 'cancel'}],
-              );
-            } else {
-              // Sort so tips matching selected content preferences appear first
-              setTips(prev => {
-                if (prev.length <= 1 || !contentPreferences.length) {return prev;}
-                return [...prev].sort((a, b) => {
-                  const aMatch = (a.categories || []).some(c => contentPreferences.includes(c)) ? 0 : 1;
-                  const bMatch = (b.categories || []).some(c => contentPreferences.includes(c)) ? 0 : 1;
-                  return aMatch - bMatch;
-                });
-              });
-            }
-            break;
-
-          // 'ping' etc. are ignored
-          default:
-            break;
-        }
-      };
-
-      ws.onerror = () => {
-        setStreamError('Connection error');
-        setIsAssistantLoading(false);
-        // Do NOT close the modal — on Android ws.close() can fire onerror
-        // before onclose, which would wipe visible tips.
-      };
-
-      ws.onclose = e => {
-        if (openedAt) {
-          const lifetime = Date.now() - openedAt;
-          console.log(`[RN] WS CLOSED after ${lifetime} ms`, {
-            code: e.code,
-            reason: e.reason,
-            wasClean: e.wasClean,
-          });
-        } else {
-          console.log('[RN] WS CLOSED (openedAt unknown)', {
-            code: e.code,
-            reason: e.reason,
-          });
-        }
-        setIsStreaming(false);
-        setIsAssistantLoading(false);
-        // If the socket closed without delivering any tips or a done message,
-        // dismiss the skeleton-card modal so the user isn't stuck.
-        if (!tipsReceived) {
-          setShowTipsModal(false);
-        }
-      };
-    } catch (e) {
-      console.error('ws error', e);
-      setIsAssistantLoading(false);
-      setIsStreaming(false);
-      setShowTipsModal(false);
-      Alert.alert('Error', 'Failed to start the stream. Please try again.');
-    }
-
-    // setIsAssistantLoading(true);
-    // setTips([]);
-
-    // try {
-    //   // Resolve children for context
-    //   let mentioned = resolveChildrenFromQuery(query, userChildren);
-
-    //   // Age-based resolution if no names found
-    //   if (mentioned.length === 0) {
-    //     const ageMention = parseAgeMention(query);
-    //     if (ageMention) {
-    //       const {months, granularity} = ageMention;
-    //       const {exact, close} = matchChildrenByAge(
-    //         months,
-    //         userChildren,
-    //         granularity,
-    //       );
-
-    //       if (exact.length === 1) {
-    //         mentioned = exact;
-    //       } else if (exact.length > 1) {
-    //         setChildDisambigReason('multiple');
-    //         setChildCandidates(exact);
-    //         setExpressedAgeMonths(months);
-    //         setShowChildDisambiguationModal(true);
-    //         setIsAssistantLoading(false);
-    //         return;
-    //       } else if (close.length === 1) {
-    //         mentioned = close;
-    //       } else if (close.length > 1) {
-    //         setChildDisambigReason('multiple');
-    //         setChildCandidates(close);
-    //         setExpressedAgeMonths(months);
-    //         setShowChildDisambiguationModal(true);
-    //         setIsAssistantLoading(false);
-    //         return;
-    //       } else {
-    //         setChildDisambigReason('none');
-    //         setChildCandidates(userChildren);
-    //         setExpressedAgeMonths(months);
-    //         setShowChildDisambiguationModal(true);
-    //         setIsAssistantLoading(false);
-    //         return;
-    //       }
-    //     } else {
-    //       const {known, unknown} = resolveChildrenAndUnknownNames(
-    //         query,
-    //         userChildren,
-    //       );
-    //       if (known.length === 0 && unknown.length > 0) {
-    //         setChildDisambigReason('name');
-    //         setChildCandidates(userChildren);
-    //         setExpressedAgeMonths(null);
-    //         setShowChildDisambiguationModal(true);
-    //         setIsAssistantLoading(false);
-    //         return;
-    //       }
-    //     }
-    //   }
-
-    //   const childLines = (mentioned.length ? mentioned : userChildren).map(
-    //     c => {
-    //       const nm = c.nickname || 'Child';
-    //       return `${nm}: ${ageYMMM(c.date_of_birth)} old`;
-    //     },
-    //   );
-
-    //   const childContext = childLines.join(', ');
-    //   const childrenContext = (mentioned.length ? mentioned : userChildren).map(
-    //     c => ({
-    //       name: c.nickname,
-    //       dob: c.date_of_birth,
-    //       agePretty: ageYMMM(c.date_of_birth),
-    //       ageYears: calculateAge(c.date_of_birth),
-    //     }),
-    //   );
-
-    //   const prompt = (
-    //     mentioned.length > 0
-    //       ? `${query} (Focus on: ${childContext}).`
-    //       : `${query}. Child context: ${childContext}.`
-    //   ).trim();
-
-    //   const endpoint = '/api/personalization/enhanced-tips-survey';
-
-    //   const enhancedContext = {
-    //     prompt,
-    //     contentPreferences,
-    //     generateMode: 'hybrid',
-    //     childrenContext,
-    //   };
-
-    //   const res = await fetchWithAuth(`${API_ENDPOINTS.BASE_URL}${endpoint}`, {
-    //     method: 'POST',
-    //     headers: {
-    //       'Content-Type': 'application/json',
-    //       Authorization: `Bearer ${userInfo.access_token}`,
-    //     },
-    //     body: JSON.stringify(enhancedContext),
-    //   });
-
-    //   const data = await res.json();
-
-    //   if (!res.ok) {
-    //     if (data?.error === 'out_of_scope') {
-    //       Alert.alert(
-    //         'Topic Not Supported',
-    //         data.message || REJECTION_MESSAGE,
-    //         [
-    //           {
-    //             text: 'See Examples',
-    //             onPress: () => {
-    //               Alert.alert(
-    //                 'Try asking about:',
-    //                 EXAMPLE_QUERIES.map(q => `• ${q}`).join('\n'),
-    //                 [{text: 'OK'}],
-    //               );
-    //             },
-    //           },
-    //           {text: 'OK', style: 'cancel'},
-    //         ],
-    //       );
-    //       return;
-    //     }
-
-    //     Alert.alert(
-    //       'Error',
-    //       data.message || 'Failed to get tips. Please try again.',
-    //     );
-    //     return;
-    //   }
-
-    //   if (Array.isArray(data.tips) && data.tips.length) {
-    //     setTips(data.tips);
-    //     tipLookupRef.current = new Map(
-    //       (data.tips || []).map((t: Tip) => [t.id, t]),
-    //     );
-
-    //     Keyboard.dismiss();
-    //     setShowTipsModal(true);
-
-    //     if (data.hasSurveyPersonalization) {
-    //       console.log('🎯 Tips personalized using survey data!');
-    //     }
-    //   } else {
-    //     Alert.alert(
-    //       'No Tips Found',
-    //       'Try asking about reading, science exploration, social skills, or language activities.',
-    //       [
-    //         {
-    //           text: 'See Examples',
-    //           onPress: () => {
-    //             Alert.alert(
-    //               'Try asking about:',
-    //               EXAMPLE_QUERIES.map(q => `• ${q}`).join('\n'),
-    //               [{text: 'OK'}],
-    //             );
-    //           },
-    //         },
-    //         {text: 'OK', style: 'cancel'},
-    //       ],
-    //     );
-    //   }
-    // } catch (e) {
-    //   console.error('tips error', e);
-    //   Alert.alert(
-    //     'Error',
-    //     'Failed to get advice. Please check your connection and try again.',
-    //   );
-    // } finally {
-    //   setIsAssistantLoading(false);
-    // }
+    startCompanionAttempt({
+      prompt,
+      childId: personalizationChildId ?? null,
+      deferModalUntilFirstTip: false,
+      outOfScopeMessage: `ENACT only provides parenting tips for children ages 0–5.\n\nTry asking:\n• "Tips for ${
+        userChildren[0]?.nickname || 'Jesse'
+      } at the park"\n• "Tips for bath time"\n• "Tips for reading together"`,
+    });
   };
 
   const CompanionView = tourRunning ? WalkthroughableView : View;
@@ -2619,9 +2524,7 @@ Try asking about one of these topics!`;
                   text="View your saved locations here!">
                   <WalkthroughableView style={{}} collapsable={false}>
                     <TouchableOpacity
-                      onPress={() =>
-                        navigation.navigate('LocationList', {locations, details})
-                      }
+                      onPress={() => navigation.navigate('LocationList')}
                       style={styles.iconBtn}
                       hitSlop={{top: 8, bottom: 8, left: 8, right: 8}}>
                       <MaterialIcons name="place" size={22} color="#5973FF" />
@@ -2886,220 +2789,25 @@ Try asking about one of these topics!`;
                     setShowChildDisambiguationModal(false);
 
                     // Re-run the request with this single 'mentioned' child using WebSocket:
-                    (async () => {
-                      try {
-                        setIsAssistantLoading(true);
+                    const nm = c.nickname || 'Child';
+                    // Use the same format as when child name is in query
+                    const childLabel = c.age
+                      ? `${nm}: ${c.age} year${c.age === 1 ? '' : 's'} old`
+                      : (() => { const s = ageYMMM(c.date_of_birth); return s === 'Unknown age' ? nm : `${nm}: ${s} old`; })();
+                    const q = searchText.trim();
+                    // Use exact same format as when child is mentioned in query
+                    const prompt = `${q} (Focus on: ${childLabel}).`;
 
-                        const nm = c.nickname || 'Child';
-                        // Use the same format as when child name is in query
-                        const childLabel = c.age
-                          ? `${nm}: ${c.age} year${c.age === 1 ? '' : 's'} old`
-                          : (() => { const s = ageYMMM(c.date_of_birth); return s === 'Unknown age' ? nm : `${nm}: ${s} old`; })();
-                        const childLines = [childLabel];
-                        const childContext = childLines.join(', ');
-
-                        const q = searchText.trim();
-                        // Use exact same format as when child is mentioned in query
-                        const prompt = `${q} (Focus on: ${childContext}).`;
-
-                        // Clear previous tips and errors
-                        setTips([]);
-                        setStreamError(null);
-
-                        // Use WebSocket streaming (same as normal flow)
-                        let openedAt: number | null = null;
-                        let tipsReceived = false;
-                        // Only open the modal once we know tips are coming — avoids
-                        // race conditions where out_of_scope arrives before the iOS
-                        // modal open animation finishes (~300ms).
-                        let modalShown = false;
-                        const openModalIfNeeded = () => {
-                          if (!modalShown) {
-                            modalShown = true;
-                            pendingAlertRef.current = null;
-                            setShowTipsModal(true);
-                          }
-                        };
-
-                        let wsToken: string;
-                        try {
-                          wsToken = await getValidToken();
-                        } catch {
-                          Alert.alert('Session Expired', 'Please sign in again.');
-                          setIsAssistantLoading(false);
-                          return;
-                        }
-
-                        const wsUrl = `${
-                          API_ENDPOINTS.WS_BASE_URL
-                        }/ws/personalization?token=${encodeURIComponent(wsToken)}`;
-
-                        const ws = new WebSocket(wsUrl);
-                        wsRef.current = ws;
-                        setIsStreaming(true);
-
-                        ws.onopen = () => {
-                          openedAt = Date.now();
-                          console.log('[RN] WS OPEN (from modal)');
-                          ws.send(
-                            JSON.stringify({
-                              type: 'start',
-                              prompt,
-                              contentPreferences,
-                              generateMode: 'hybrid',
-                              childId: c.id,
-                            }),
-                          );
-                        };
-
-                        ws.onmessage = evt => {
-                          const messageTime = Date.now();
-                          let msg: any;
-                          try {
-                            msg = JSON.parse(String(evt.data));
-                          } catch {
-                            return;
-                          }
-
-                          switch (msg.type) {
-                            case 'start':
-                              break;
-
-                            case 'phase':
-                              break;
-
-                            case 'out_of_scope': {
-                              closeWS();
-                              setIsAssistantLoading(false);
-                              const showChildOutOfScopeAlert = () => {
-                                Keyboard.dismiss();
-                                Alert.alert(
-                                  'Parenting Tips Only',
-                                  'ENACT only provides parenting tips for children ages 0–5.\n\nTry asking:\n• "Tips for bath time"\n• "Tips for reading together"\n• "Tips for outdoor play"',
-                                  [
-                                    {text: 'View Activities', onPress: () => setShowActivitiesModal(true)},
-                                    {text: 'Got it', style: 'cancel'},
-                                  ],
-                                );
-                              };
-                              if (modalShown) {
-                                // Modal is open — defer alert until it fully closes
-                                if (Platform.OS === 'ios') {
-                                  pendingAlertRef.current = showChildOutOfScopeAlert;
-                                  setShowTipsModal(false);
-                                } else {
-                                  setShowTipsModal(false);
-                                  showChildOutOfScopeAlert();
-                                }
-                              } else {
-                                // Modal was never opened — show alert directly
-                                showChildOutOfScopeAlert();
-                              }
-                              break;
-                            }
-
-                            case 'tip': {
-                              console.log('messageTime (from modal)', messageTime - openedAt!);
-                              tipsReceived = true;
-                              openModalIfNeeded();
-                              const t: Tip = msg.data;
-                              setTips(prev => {
-                                const next = [...prev, t];
-                                tipLookupRef.current = new Map(next.map((x: Tip) => [x.id, x]));
-                                return next;
-                              });
-                              break;
-                            }
-
-                            case 'batch': {
-                              tipsReceived = true;
-                              openModalIfNeeded();
-                              const items: Tip[] = msg.items || [];
-                              setTips(prev => {
-                                const next = [...prev, ...items];
-                                tipLookupRef.current = new Map(next.map((x: Tip) => [x.id, x]));
-                                return next;
-                              });
-                              break;
-                            }
-
-                            case 'error':
-                              closeWS();
-                              setIsAssistantLoading(false);
-                              if (modalShown) {
-                                setShowTipsModal(false);
-                              }
-                              Alert.alert(
-                                'Error',
-                                msg.message === 'Unauthorized'
-                                  ? 'Your session has expired. Please sign in again.'
-                                  : 'Failed to load tips. Please try again.',
-                                [{text: 'OK', style: 'cancel'}],
-                              );
-                              break;
-
-                            case 'done':
-                              closeWS();
-                              setIsAssistantLoading(false);
-                              if (!modalShown) {
-                                // No tips arrived and modal was never opened — alert directly
-                                Keyboard.dismiss();
-                                Alert.alert(
-                                  'No Tips Found',
-                                  'Try asking about reading, science exploration, social skills, or language activities.',
-                                  [{text: 'OK', style: 'cancel'}],
-                                );
-                              } else {
-                                // Sort so tips matching selected content preferences appear first
-                                setTips(prev => {
-                                  if (prev.length <= 1 || !contentPreferences.length) {return prev;}
-                                  return [...prev].sort((a, b) => {
-                                    const aMatch = (a.categories || []).some(c => contentPreferences.includes(c)) ? 0 : 1;
-                                    const bMatch = (b.categories || []).some(c => contentPreferences.includes(c)) ? 0 : 1;
-                                    return aMatch - bMatch;
-                                  });
-                                });
-                              }
-                              break;
-
-                            default:
-                              break;
-                          }
-                        };
-
-                        ws.onerror = () => {
-                          setStreamError('Connection error');
-                          setIsAssistantLoading(false);
-                          // Do NOT close the modal here — on Android, ws.close() can
-                          // fire onerror before onclose, which would wipe visible tips.
-                        };
-
-                        ws.onclose = e => {
-                          if (openedAt) {
-                            const lifetime = Date.now() - openedAt;
-                            console.log(`[RN] WS CLOSED (from modal) after ${lifetime} ms`, {
-                              code: e.code,
-                              reason: e.reason || '(none)',
-                            });
-                          }
-                          setIsStreaming(false);
-                          setIsAssistantLoading(false);
-                          // Keep already-rendered tips visible when Android reports
-                          // an abnormal websocket close after the stream delivered data.
-                          if (modalShown && !tipsReceived) {
-                            setShowTipsModal(false);
-                          }
-                        };
-                      } catch (e) {
-                        console.error('tips error from modal', e);
-                        closeWS();
-                        setIsAssistantLoading(false);
-                        Alert.alert(
-                          'Error',
-                          'Failed to get advice. Please check your connection and try again.',
-                        );
-                      }
-                    })();
+                    startCompanionAttempt({
+                      prompt,
+                      childId: typeof c.id === 'number' ? c.id : null,
+                      // Only open the modal once we know tips are coming — avoids
+                      // race conditions where out_of_scope arrives before the iOS
+                      // modal open animation finishes (~300ms).
+                      deferModalUntilFirstTip: true,
+                      outOfScopeMessage:
+                        'ENACT only provides parenting tips for children ages 0–5.\n\nTry asking:\n• "Tips for bath time"\n• "Tips for reading together"\n• "Tips for outdoor play"',
+                    });
                   }}
                   style={{
                     paddingVertical: 12,
